@@ -1,16 +1,106 @@
 # Terminal (`finn-terminal`)
 
-Standalone FinnOS translucent glass terminal emulator built on `finn-ui` (`GlassWindow`, `WindowControlsPill`), pure-Rust `libc::openpty`, and a built-in VT100/ANSI screen & color renderer (zero `libvte` dependency).
+Standalone FinnOS translucent-glass terminal emulator built on `finn-ui`
+(`GlassWindow`, `WindowControlsPill`, `GlassSwitch`), pure-Rust
+`libc::openpty`, and a built-in VT100/ANSI screen & colour renderer (zero
+`libvte` dependency).
+
+This tree is based on the Finn-Terminal rewrite (pinned to FinnOS-SDK
+`2a9e4ff`) and has been migrated to the **v6 "Clarity layers"** design
+language while carrying over the full smart-terminal feature set from the
+FinnOS Qt terminal.
+
+## Design language (v6)
+
+- **Window**: `1120x720` frosted glass shell (`r=18`), right-side monochrome
+  window controls (`− ⤢ ×`), glass tab bar and glass status bar.
+- **Terminal canvas**: solid Onyx `#070B10` by default, optional **Blurred**
+  background with transparency control; light schemes paint their own bright
+  canvas.
+- **Muted palettes**: FinnOS (v6 muted), Dracula (muted), Solarized Light
+  (darkened for contrast), Hacker, plus Nord, Gruvbox Dark and Tokyo Night.
+  User themes from `~/.config/finn/terminal-themes/*.conf` override or extend
+  the list.
+- **Fetch**: flat fastfetch-style banner rendered directly on the terminal
+  canvas (2x2 brand mark, header + rule, aligned key/values, palette dashes).
+  F5 redraws it as **Fetch Extended**, a two-column monospace report with
+  text bars. The terminal draws the banner itself and keeps the external
+  auto-fetch quiet (`banner=0` in `fetch.conf`) so it never appears twice.
+- **Chrome overlays**: glass appearance panel, hacker-effects panel, settings
+  sheet, search bar, context/tab/overflow menus, notifications and alerts.
 
 ## Features
-- `820x520` frosted glass window (`r=12`) with compositor backdrop blur through translucent dark/light palettes.
-- Top glass tab bar with multiple tabs, `+` new tab, OSC title updates, font zoom (`-` / `+`), Copy / Paste, and `WindowControlsPill`.
-- Real PTY shell via `libc::openpty` with `TIOCSWINSZ` resize, `TERM=xterm-256color`, and clean child reaping.
-- VT100/ANSI parser supporting 16/256/24-bit truecolor SGR, bold/italic/underline/inverse, cursor movement, erase/insert/delete, alternate screen buffer (`?1049h`/`?1049l`), and 2000-line scrollback.
-- Full keyboard support (arrows, Home/End/PgUp/PgDn, Ctrl+C/D/L/etc., Ctrl+Shift+C/V/T, mouse wheel scroll).
+
+### Terminal core
+- Real PTY shell via `libc::openpty` + `fork`/`execvp`, `TIOCSWINSZ` resize,
+  `TERM=xterm-256color`, `COLORTERM=truecolor`, `FINN_TERM_THEME`, working
+  directory support and clean child reaping.
+- Pure-Rust VT parser: 16/256/24-bit SGR, bold/dim/italic/underline/inverse/
+  strike, deferred wrap, stateful UTF-8, cursor movement, erase/insert/delete,
+  scroll regions, save/restore, alternate screen (`?1049`/`?47`/`?1047`),
+  bracketed paste (`?2004`), application cursor keys (`?1`), cursor
+  visibility (`?25`), OSC 0/2 title, OSC 10/11 colour queries and OSC 52
+  clipboard writes.
+- Scrollback with configurable limit (500–50 000 lines), smooth wheel/trackpad
+  scrolling and scrollbar indicator.
+- Custom block, half-block, shade, quadrant and braille geometry (no font
+  seams in fetch/block art) and 256-colour / truecolour rendering.
+
+### Smart terminal features
+- **Scrollback search** (`Ctrl+Shift+F`): match highlights, current-match
+  purple highlight, `n/m` counter, Enter/Shift+Enter navigation, case toggle.
+- **Appearance panel** (`Ctrl+Shift+P`): 7+ colour schemes with live swatches,
+  font family list, size stepper, terminal background Black/Blurred,
+  transparency slider, cursor blink, copy-on-select.
+- **Hacker effects** (`Ctrl+Shift+H`): matrix side rain, scanlines, vignette
+  and phosphor glow, active with the Hacker scheme.
+- **Settings** (`Ctrl+,` / `Ctrl+Shift+S`): Appearance, Tabs, Status bar,
+  Fetch, Behaviour and Configuration pages; reload custom themes; scrollback
+  limit; paste guard and search case.
+- **Fetch Extended** (`F5`) and Settings → Fetch (banner-on-open, extended,
+  rain level).
+- **Tabs**: `+` / `Ctrl+Shift+T`, close `×` / middle-click / `Ctrl+Shift+W`,
+  `Ctrl+PageUp/Down` / `Ctrl+Tab`, double-click to rename inline, right-click
+  tab menu (rename, split, close others), drag to reorder, OSC title updates,
+  optional **vertical tab rail**.
+- **Split screen & broadcast** (`Ctrl+Shift+L`, `Ctrl+Shift+B`): two live
+  tabs side by side with a draggable divider; typed input can broadcast to
+  both panes.
+- **Paste guard**: multi-line pastes ask for confirmation and use bracketed
+  paste; middle-click pastes the primary selection.
+- **Clipboard & selection**: drag select, double-click word select, primary
+  selection, copy-on-select, `Ctrl+Shift+C` / `Ctrl+Shift+V`, smart `Ctrl+C`
+  (copy with selection, interrupt otherwise), `Ctrl+Shift+K` clear.
+- **URLs**: detection under the pointer; `Ctrl+click` or context-menu
+  *Open URL* via `finn-open` (falls back to `xdg-open`).
+- **Status bar**: CPU / RAM / DISK / GPU, load average, shell exit code and
+  clock.
+- **Shortcuts**: `Ctrl+±` and `Ctrl+wheel` font zoom, `Ctrl+0` reset,
+  `Alt`-prefixed input, modified arrows/Home/End/Delete, F1–F12, `Shift+Tab`,
+  `Alt/Ctrl+Backspace` word delete.
 
 ## Build & Test
+
 ```sh
 cargo test -p finn-terminal
 cargo build --release -p finn-terminal
 ```
+
+The binary is `target/release/finn-terminal`.
+
+## Configuration
+
+Settings persist in `~/.config/finn/finn-terminal.conf`; Fetch rain and the
+external fetch switch live in `~/.config/finn/fetch.conf`; custom schemes go
+in `~/.config/finn/terminal-themes/*.conf`. The active theme name is published
+to `$XDG_RUNTIME_DIR/finn/terminal-theme` for live-following tools.
+
+## Migration from the Qt terminal
+
+Ported from `apps/terminal` and `src/common/terminal_vt.hpp` into the Rust
+rewrite: full VT/scrollback model, search, URL detection, smooth scrolling,
+themes + custom theme loader, fonts/zoom, cursor blink, copy-on-select,
+paste guard, OSC 10/11/52, tab rename/reorder/menus, split + broadcast,
+context/overflow menus, close confirmation, bookmarks of settings and the
+fetch banner. The old QML panels were rebuilt as GTK overlays using the
+`finn-ui` glass components and the v6 design tokens.
