@@ -72,6 +72,12 @@ pub struct Pane {
     pub banner_visible: bool,
     pub alt_active: bool,
     pub last_clear: u64,
+    pub input_buffer: String,
+    pub suggestions: Vec<String>,
+    pub suggestion_sel: usize,
+    pub suggestion_active: bool,
+    pub suggestion_start: usize,
+    pub suggestion_end: usize,
 }
 
 fn default_metrics() -> Metrics { Metrics { cw: 8.0, ch: 20.0, ascent: 12.0 } }
@@ -131,6 +137,12 @@ pub fn new_pane(app: &Rc<RefCell<AppState>>, id: u64) -> Rc<RefCell<Pane>> {
         banner_visible: config.fetch_banner,
         alt_active: false,
         last_clear: 0,
+        input_buffer: String::new(),
+        suggestions: Vec::new(),
+        suggestion_sel: 0,
+        suggestion_active: false,
+        suggestion_start: 0,
+        suggestion_end: 0,
     }));
     setup_pane(app, pane.clone());
     pane
@@ -149,9 +161,10 @@ pub fn resize_pane(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>, width:
     };
     let mut p = pane.borrow_mut();
     let alt = p.grid.borrow().alt_screen_active();
-    let show_banner = p.banner_visible && !split && !alt;
+    let compact = split || width < 760;
+    let show_banner = p.banner_visible && !alt;
     let px = render::pad_x(split);
-    let py = render::pad_y(show_banner, split, alt, vertical);
+    let py = render::pad_y(show_banner, split, alt, vertical, compact);
     let cols = (((f64::from(width) - 2.0 * px) / metrics.cw).floor().max(10.0)) as usize;
     let rows = (((f64::from(height) - py - 10.0) / metrics.ch).floor().max(3.0)) as usize;
     p.metrics = metrics;
@@ -188,17 +201,22 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
             let metrics = render::measure(cr, &family, font_px);
             p.metrics = metrics;
             let alt = p.grid.borrow().alt_screen_active();
-            let show_banner = p.banner_visible && !split && !alt;
+            let compact = split || width < 760.0;
+            let show_banner = p.banner_visible && !alt;
             let px = render::pad_x(split);
-            let py = render::pad_y(show_banner, split, alt, config.tab_position == "vertical");
+            let py = render::pad_y(show_banner, split, alt, config.tab_position == "vertical", compact);
             p.pad_x = px; p.pad_y = py;
             let grid = p.grid.borrow();
             let sel = if p.selection.is_empty() { None } else { Some(p.selection.normalized()) };
+            let vertical = config.tab_position == "vertical";
+            let rightmost = if split { app_d.borrow().split_right == Some(p.id) } else { true };
             let st = render::RenderState {
                 grid: &grid, scheme: &scheme, config: &config, font_family: &family, font_px,
                 metrics, focused: p.has_focus, cursor_on: p.cursor_on, selection: sel,
                 matches: &p.search.matches, current_match: p.search.idx,
                 rain_tick: p.rain_tick, banner: Some(&fetch_info), show_banner, split, active_pane: active,
+                suggestions: &p.suggestions, suggestion_sel: p.suggestion_sel, suggestion_active: p.suggestion_active,
+                round_top_right: vertical && rightmost,
             };
             render::draw(cr, width, height, &st);
             glib::Propagation::Proceed
@@ -225,13 +243,84 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
             if ctrl && !shift {
                 if key == k::c {
                     let has_sel = !pane_k.borrow().selection.is_empty();
-                    if has_sel { copy_selection(&pane_k); } else { write_input(&app_k, &pane_k, b"\x03"); }
+                    if has_sel { copy_selection(&pane_k); } else {
+                        { let mut p = pane_k.borrow_mut(); p.input_buffer.clear(); close_suggestions(&mut p); p.area.queue_draw(); }
+                        write_input(&app_k, &pane_k, b"\x03");
+                    }
                     return glib::Propagation::Stop;
                 }
                 if key == k::v {
                     let pid = pane_k.borrow().id;
                     paste_clipboard(&app_k, pid, false);
                     return glib::Propagation::Stop;
+                }
+                if key == k::u {
+                    let mut p = pane_k.borrow_mut();
+                    p.input_buffer.clear();
+                    close_suggestions(&mut p);
+                    p.area.queue_draw();
+                }
+            }
+            // Completion popup / Tab completion
+            {
+                let mut p = pane_k.borrow_mut();
+                if p.suggestion_active {
+                    match key {
+                        k::Escape => {
+                            close_suggestions(&mut p);
+                            p.area.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                        k::Tab | k::Down | k::KP_Down => {
+                            if !p.suggestions.is_empty() {
+                                p.suggestion_sel = (p.suggestion_sel + 1) % p.suggestions.len();
+                            }
+                            p.area.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                        k::Up | k::KP_Up | k::ISO_Left_Tab => {
+                            if !p.suggestions.is_empty() {
+                                let n = p.suggestions.len();
+                                p.suggestion_sel = (p.suggestion_sel + n - 1) % n;
+                            }
+                            p.area.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                        k::Return | k::KP_Enter => {
+                            drop(p);
+                            apply_suggestion(&app_k, &pane_k);
+                            return glib::Propagation::Stop;
+                        }
+                        _ => { close_suggestions(&mut p); p.area.queue_draw(); }
+                    }
+                }
+                if key == k::Tab && !ctrl && !shift && !p.grid.borrow().alt_screen_active() && app_k.borrow().config.smart_predictions {
+                    let line = current_input_line(&p);
+                    let cwd = p.pty.as_ref().and_then(|pty| pty.cwd()).unwrap_or_else(|| app_k.borrow().start_dir.clone());
+                    if let Some((items, start, end)) = complete_line(&line, &cwd) {
+                        if !items.is_empty() {
+                            p.suggestions = items;
+                            p.suggestion_sel = 0;
+                            p.suggestion_active = true;
+                            p.suggestion_start = start;
+                            p.suggestion_end = end;
+                            p.area.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+                // keep our input buffer roughly in sync for completion applications
+                if key == k::Return || key == k::KP_Enter {
+                    p.input_buffer.clear();
+                } else if key == k::BackSpace {
+                    p.input_buffer.pop();
+                } else if !ctrl {
+                    if let Some(ch) = key.to_unicode() {
+                        if !ch.is_control() {
+                            let is_nav = matches!(key, k::Up | k::Down | k::Left | k::Right | k::Home | k::End | k::Page_Up | k::Page_Down | k::Tab | k::ISO_Left_Tab);
+                            if is_nav { p.input_buffer.clear(); } else { p.input_buffer.push(ch); }
+                        }
+                    }
                 }
             }
             let (app_cursor, alt_screen, page_lines) = {
@@ -272,6 +361,17 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
         let pane_m = pane.clone();
         pane.borrow().area.connect_button_press_event(move |area, ev| {
             area.grab_focus();
+            {
+                let mut p = pane_m.borrow_mut();
+                if p.suggestion_active { close_suggestions(&mut p); p.area.queue_draw(); }
+                let pid = p.id;
+                drop(p);
+                let changed = { let mut s = app_m.borrow_mut(); if s.active_id != pid { s.active_id = pid; true } else { false } };
+                if changed {
+                    crate::refresh_tabs(&app_m);
+                    app_m.borrow().queue_draw_all();
+                }
+            }
             let button = ev.button();
             let (x, y) = ev.position();
             match button {
@@ -549,6 +649,11 @@ pub fn insert_paste(app: &Rc<RefCell<AppState>>, pane_id: u64, text: &str) {
     let bracketed = pane.borrow().grid.borrow().bracketed_paste;
     let payload = if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.as_bytes().to_vec() };
     write_input(app, &pane, &payload);
+    {
+        let mut p = pane.borrow_mut();
+        close_suggestions(&mut p);
+        if text.contains('\n') { p.input_buffer.clear(); } else { p.input_buffer.push_str(text); }
+    }
     pane.borrow().area.queue_draw();
 }
 pub fn confirm_paste(app: &Rc<RefCell<AppState>>) {
@@ -776,6 +881,148 @@ pub fn open_url(url: &str) {
     }
 }
 
+fn close_suggestions(p: &mut Pane) {
+    p.suggestion_active = false;
+    p.suggestions.clear();
+    p.suggestion_sel = 0;
+}
+
+fn current_input_line(p: &Pane) -> String {
+    if !p.input_buffer.is_empty() { return p.input_buffer.clone(); }
+    let g = p.grid.borrow();
+    if g.alt_screen_active() || g.scroll_offset != 0 { return String::new(); }
+    let row = g.visible_row(g.cursor_y);
+    if row.is_empty() { return String::new(); }
+    let cx = g.cursor_x.min(row.len());
+    let mut line = String::new();
+    for cell in &row[..cx] { if cell.ch != '\0' { line.push(cell.ch); } }
+    if let Some(pos) = line.rfind(|c| matches!(c, '>' | '❯' | '$' | '#' | 'λ')) { line = line[pos + 1..].to_owned(); }
+    line.trim_start().to_owned()
+}
+
+fn path_completions(token: &str, cwd: &std::path::Path, dirs_only: bool) -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let (base, repl_prefix, name_prefix): (std::path::PathBuf, String, String) = if token == "~" || token.starts_with("~/") {
+        let rest = token.strip_prefix("~/").unwrap_or("");
+        if let Some(pos) = rest.rfind('/') {
+            let dir_part = &rest[..=pos];
+            (std::path::PathBuf::from(&home).join(dir_part), format!("~/{}", dir_part), rest[pos + 1..].to_owned())
+        } else {
+            (std::path::PathBuf::from(&home), "~/".into(), rest.to_owned())
+        }
+    } else if token.starts_with('/') {
+        if let Some(pos) = token.rfind('/') {
+            let dir_part = &token[..=pos];
+            (std::path::PathBuf::from(dir_part), dir_part.to_owned(), token[pos + 1..].to_owned())
+        } else { (std::path::PathBuf::from("/"), "/".into(), token.to_owned()) }
+    } else if let Some(pos) = token.rfind('/') {
+        let dir_part = &token[..=pos];
+        (cwd.join(dir_part), dir_part.to_owned(), token[pos + 1..].to_owned())
+    } else {
+        (cwd.to_path_buf(), String::new(), token.to_owned())
+    };
+    let Ok(rd) = std::fs::read_dir(&base) else { return Vec::new(); };
+    let mut items: Vec<String> = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') && !name_prefix.starts_with('.') { continue; }
+        if !name.starts_with(&name_prefix) { continue; }
+        let path = entry.path();
+        let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
+        if dirs_only && !is_dir { continue; }
+        let mut cand = format!("{repl_prefix}{name}");
+        if is_dir { cand.push('/'); } else { cand.push(' '); }
+        items.push(cand);
+    }
+    items.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    items.dedup();
+    items.truncate(160);
+    items
+}
+
+fn command_completions(prefix: &str) -> Vec<String> {
+    if prefix.is_empty() { return Vec::new(); }
+    let mut out: Vec<String> = Vec::new();
+    let builtins = ["cd", "ls", "pwd", "echo", "export", "source", "cat", "grep", "git", "cargo", "clear", "exit", "finn-terminal", "bash", "sh", "nvim", "nano", "mkdir", "rmdir", "rm", "cp", "mv", "touch", "chmod", "sudo", "less", "tail", "head", "top", "ps", "kill"];
+    for b in builtins { if b.starts_with(prefix) { out.push(format!("{b} ")); } }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue; };
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.starts_with(prefix) { continue; }
+                let is_exec = entry.metadata().map(|m| {
+                    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; m.permissions().mode() & 0o111 != 0 }
+                    #[cfg(not(unix))] { true }
+                }).unwrap_or(false);
+                if is_exec { out.push(format!("{name} ")); }
+            }
+        }
+    }
+    if let Ok(hist) = std::fs::read_to_string(format!("{}/.bash_history", std::env::var("HOME").unwrap_or_default())) {
+        for line in hist.lines().rev().take(400) {
+            let first = line.split_whitespace().next().unwrap_or("");
+            if !first.is_empty() && first.starts_with(prefix) { out.push(format!("{first} ")); }
+        }
+    }
+    out.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    out.dedup();
+    out.truncate(160);
+    out
+}
+
+fn complete_line(line: &str, cwd: &std::path::Path) -> Option<(Vec<String>, usize, usize)> {
+    let trimmed_end = line.trim_end_matches(' ');
+    let (start, end) = if line.ends_with(' ') || line.is_empty() {
+        (line.len(), line.len())
+    } else {
+        let start = trimmed_end.rfind(' ').map(|i| i + 1).unwrap_or(0);
+        (start, line.len())
+    };
+    let token: String = line.get(start..end).unwrap_or("").to_owned();
+    let first_word = line.split_whitespace().next().unwrap_or("");
+    let mut items = if start == 0 {
+        command_completions(&token)
+    } else if matches!(first_word, "cd" | "pushd") {
+        path_completions(&token, cwd, true)
+    } else {
+        path_completions(&token, cwd, false)
+    };
+    if items.is_empty() { return None; }
+    if items.len() > 1 { // keep exact single command usable too
+        items.dedup();
+    }
+    Some((items, start, end))
+}
+
+fn apply_suggestion(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>) {
+    let (new_line, id) = {
+        let mut p = pane.borrow_mut();
+        if !p.suggestion_active || p.suggestions.is_empty() {
+            close_suggestions(&mut p);
+            return;
+        }
+        let sel = p.suggestion_sel.min(p.suggestions.len() - 1);
+        let item = p.suggestions[sel].clone();
+        let base = if p.input_buffer.is_empty() { current_input_line(&p) } else { p.input_buffer.clone() };
+        let start = p.suggestion_start.min(base.len());
+        let end = p.suggestion_end.min(base.len());
+        let new_line = format!("{}{}{}", &base[..start], item, &base[end..]);
+        p.input_buffer = new_line.clone();
+        close_suggestions(&mut p);
+        let id = p.id;
+        p.area.queue_draw();
+        (new_line, id)
+    };
+    let _ = id;
+    scroll_to_bottom(app, pane);
+    // replace shell's current line and type the completed one
+    let mut payload = b"\x15".to_vec();
+    payload.extend_from_slice(new_line.as_bytes());
+    if let Some(ref pty) = pane.borrow().pty { pty.write_all(&payload); }
+    pane.borrow().area.queue_draw();
+}
+
 pub fn refresh_fetch_pane(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>) {
     {
         let mut p = pane.borrow_mut();
@@ -784,4 +1031,43 @@ pub fn refresh_fetch_pane(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>)
     let (w, h) = { let p = pane.borrow(); (p.area.allocated_width(), p.area.allocated_height()) };
     resize_pane(app, pane, w, h);
     pane.borrow().area.queue_draw();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_completion_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("finn-completion-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Documents")).unwrap();
+        fs::create_dir_all(dir.join("Downloads")).unwrap();
+        fs::write(dir.join("notes.txt"), "x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn cd_completion_lists_directories_with_slash() {
+        let dir = temp_completion_dir("dirs");
+        let items = path_completions("", &dir, true);
+        assert!(items.contains(&"Documents/".to_string()));
+        assert!(items.contains(&"Downloads/".to_string()));
+        assert!(!items.iter().any(|i| i.starts_with("notes")));
+        let items = path_completions("Do", &dir, true);
+        assert!(items.iter().any(|i| i == "Documents/"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn complete_line_targets_last_token() {
+        let dir = temp_completion_dir("line");
+        let (items, start, end) = complete_line("cd Do", &dir).expect("completion");
+        assert_eq!((start, end), (3, 5));
+        assert!(items.iter().any(|i| i == "Documents/"));
+        let (items, start, end) = complete_line("cd ", &dir).expect("dir list");
+        assert_eq!((start, end), (3, 3));
+        assert!(items.len() >= 2);
+        let _ = fs::remove_dir_all(dir);
+    }
 }

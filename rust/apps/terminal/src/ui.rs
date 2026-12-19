@@ -134,6 +134,9 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
         split_ratio: 0.5,
         drag_tab: None,
         anim_running: Cell::new(false),
+        rail_hover: None,
+        tab_slide: std::collections::HashMap::new(),
+        overlay_toggles: std::collections::HashMap::new(),
         controls: controls.clone(),
         last_shortcut: None,
         settings_window: None,
@@ -258,11 +261,17 @@ pub(crate) fn kick_anim(app: &Rc<RefCell<AppState>>) {
             if !visible { sync_overlay(&a); } else { canvas.queue_draw(); }
         }
         let busy = {
-            let s = a.borrow();
+            let mut s = a.borrow_mut();
+            s.tab_slide.retain(|_, (_, t)| t.elapsed().as_secs_f64() < 0.17);
+            s.overlay_toggles.retain(|_, (_, _, t)| t.elapsed().as_secs_f64() < 0.18);
+            let slides = !s.tab_slide.is_empty();
+            let toggling = !s.overlay_toggles.is_empty();
+            if slides { s.header.queue_draw(); s.rail.queue_draw(); }
+            if toggling { let c = s.overlay_canvas.clone(); c.queue_draw(); }
             let scroll_busy = s.tabs.iter().any(|p| p.borrow().scroll_anim);
             let pending = s.drag_tab.as_ref().map(|d| !d.active).unwrap_or(false);
             let toasts = s.toasts.iter().any(|t| t.started.elapsed().as_secs_f64() < 0.25 || t.expires.saturating_duration_since(Instant::now()).as_secs_f64() < 0.28);
-            scroll_busy || pending || toasts || scrolled
+            scroll_busy || pending || toasts || scrolled || slides || toggling
         };
         if busy { glib::ControlFlow::Continue } else {
             a.borrow().anim_running.set(false);
@@ -687,7 +696,7 @@ fn header_layout(cr: &cairo::Context, app: &AppState, width: f64) -> HeaderLayou
             let title = if p.title.is_empty() { "Shell".to_owned() } else { p.title.clone() };
             let tw = mono_width(cr, &app.font_family, &title, 12.5, if active { 600 } else { 400 });
             let pad = if active { 12.0 } else { 10.0 };
-            let icon_w = if app.config.tab_show_icons { 20.0 } else { 0.0 };
+            let icon_w = if app.config.tab_show_icons && app.tab_icon(p.id) != "none" { 20.0 } else { 0.0 };
             pad + icon_w + tw + if active { 10.0 + 12.0 } else { 0.0 } + pad
         }).collect();
         let total: f64 = ideals.iter().sum::<f64>() + if n > 1 { 4.0 * (n as f64 - 1.0) } else { 0.0 };
@@ -754,21 +763,29 @@ fn draw_header(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
             let p = pane.borrow();
             let active = tab.id == app.active_id;
             let dragging = app.drag_tab.as_ref().map(|d| d.active && d.id == tab.id).unwrap_or(false);
+            let dx = tab_slide_offset(app, tab.id);
+            cr.save().ok();
+            cr.translate(dx, if dragging { -1.0 } else { 0.0 });
             if active {
                 if dragging {
-                    fill_round(cr, tab.x + 2.0, tab.y + 4.0, tab.w, tab.h, 10.0, Rgb::hex(0x000000), 0.28);
+                    for i in 0..3 {
+                        let s = 1.0 + i as f64 * 1.5;
+                        fill_round(cr, tab.x - s * 0.4, tab.y + 2.0 + i as f64 * 1.2, tab.w + s * 0.8, tab.h, 10.0 + s * 0.4, Rgb::hex(0x000000), 0.055 - i as f64 * 0.012);
+                    }
                 }
                 let (f, a) = (ch.tab_active_fill, if ch.light { 0.98 } else { 1.0 });
                 fill_round(cr, tab.x, tab.y, tab.w, tab.h, 10.0, f, a);
-                stroke_round(cr, tab.x + 0.5, tab.y + 0.5, tab.w - 1.0, tab.h - 1.0, 10.0, if dragging { sch.accent } else { ch.tab_active_stroke.0 }, if dragging { 0.85 } else { ch.tab_active_stroke.1 }, if dragging { 1.5 } else { 1.0 });
+                stroke_round(cr, tab.x + 0.5, tab.y + 0.5, tab.w - 1.0, tab.h - 1.0, 10.0, ch.tab_active_stroke.0, ch.tab_active_stroke.1, 1.0);
             }
             let pad = if active { 12.0 } else { 10.0 };
             let text_color = if active { ch.tab_active_text } else { ch.tab_inactive_text };
             let mut tx = tab.x + pad;
             if app.config.tab_show_icons {
                 let icon = app.tab_icon(p.id);
-                draw_tab_icon(cr, &icon, tab.x + pad, tab.y + 10.0, 14.0, if active { sch.accent } else { ch.tab_inactive_text }, if active { 0.95 } else { 0.85 });
-                tx += 20.0;
+                if icon != "none" {
+                    draw_tab_icon(cr, &icon, tab.x + pad, tab.y + 10.0, 14.0, if active { sch.accent } else { ch.tab_inactive_text }, if active { 0.95 } else { 0.85 });
+                    tx += 20.0;
+                }
             }
             let right_reserve = pad + if active { 22.0 } else { 0.0 };
             let max_tw = (tab.x + tab.w - right_reserve - tx).max(12.0);
@@ -785,6 +802,7 @@ fn draw_header(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
             if let Some(cl) = tab.close {
                 draw_icon(cr, "x", cl.0, cl.1, cl.2, if ch.light { Rgb::hex(0x525A67) } else { ch.dim }, 0.9);
             }
+            cr.restore().ok();
         }
         if let Some(a) = layout.add {
             draw_icon(cr, "plus", a.0 + 6.5, a.1 + 6.5, 15.0, ch.icon, 0.95);
@@ -978,6 +996,13 @@ fn setup_header(app: &Rc<RefCell<AppState>>) {
     }
 }
 
+fn tab_slide_offset(app: &AppState, id: u64) -> f64 {
+    app.tab_slide.get(&id).map(|(delta, started)| {
+        let e = (started.elapsed().as_secs_f64() / 0.16).clamp(0.0, 1.0);
+        *delta * (1.0 - (1.0 - e) * (1.0 - e))
+    }).unwrap_or(0.0)
+}
+
 fn start_tab_drag(app: &Rc<RefCell<AppState>>, id: u64, vertical: bool, x: f64, y: f64) {
     app.borrow_mut().drag_tab = Some(TabDrag {
         id, vertical, start_x: x, start_y: y, x, y, started: Instant::now(), active: false,
@@ -1018,6 +1043,17 @@ fn update_tab_drag(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
             t.min(len.saturating_sub(1))
         };
         let mut changed = false;
+        let now = Instant::now();
+        let old_pos: std::collections::HashMap<u64, f64> = if vertical {
+            let s = app.borrow();
+            let layout = rail_layout(&s, f64::from(s.rail.allocated_height()));
+            layout.tabs.iter().map(|tab| (tab.id, tab.y)).collect()
+        } else {
+            let Some((_surf, cr)) = temp_cr() else { return };
+            let s = app.borrow();
+            let layout = header_layout(&cr, &s, f64::from(s.header.allocated_width()));
+            layout.tabs.iter().map(|tab| (tab.id, tab.x)).collect()
+        };
         {
             let mut s = app.borrow_mut();
             if let Some(cur) = s.tabs.iter().position(|t| t.borrow().id == id) {
@@ -1028,9 +1064,22 @@ fn update_tab_drag(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
                     changed = true;
                 }
             }
+            if changed {
+                let new_pos: std::collections::HashMap<u64, f64> = if vertical {
+                    rail_layout(&s, f64::from(s.rail.allocated_height())).tabs.iter().map(|tab| (tab.id, tab.y)).collect()
+                } else if let Some((_surf, cr)) = temp_cr() {
+                    header_layout(&cr, &s, f64::from(s.header.allocated_width())).tabs.iter().map(|tab| (tab.id, tab.x)).collect()
+                } else { std::collections::HashMap::new() };
+                s.tab_slide.clear();
+                for (tid, old) in old_pos {
+                    if let Some(new) = new_pos.get(&tid) {
+                        if (old - new).abs() > 0.5 { s.tab_slide.insert(tid, (old - new, now)); }
+                    }
+                }
+            }
             if let Some(d) = &mut s.drag_tab { d.active = true; d.x = x; d.y = y; }
         }
-        if changed { refresh_tabs(app); }
+        if changed { refresh_tabs(app); kick_anim(app); }
         else { app.borrow().header.queue_draw(); app.borrow().rail.queue_draw(); }
     } else {
         if let Some(d) = &mut app.borrow_mut().drag_tab { d.x = x; d.y = y; }
@@ -1090,25 +1139,24 @@ struct RailTab {
 struct RailLayout {
     tabs: Vec<RailTab>,
     new_tab: (f64, f64, f64, f64),
-    split: (f64, f64, f64, f64),
-    refresh: (f64, f64, f64, f64),
-    clear: (f64, f64, f64, f64),
-    overflow: (f64, f64, f64, f64),
-    settings: (f64, f64, f64, f64),
     stepper: (f64, f64, f64, f64),
+    buttons: [(f64, f64, f64, f64); 5],
 }
 
 fn rail_layout(app: &AppState, height: f64) -> RailLayout {
     let footer_h = 28.0;
-    let settings = (12.0, height - footer_h - 24.0, 212.0, 30.0);
-    let overflow = (12.0, settings.1 - 34.0, 212.0, 30.0);
-    let clear = (12.0, overflow.1 - 34.0, 212.0, 30.0);
-    let refresh = (12.0, clear.1 - 34.0, 212.0, 30.0);
-    let split = (12.0, refresh.1 - 34.0, 212.0, 30.0);
-    let new_tab = (12.0, split.1 - 40.0, 212.0, 36.0);
+    let row_y = height - footer_h - 12.0 - 34.0;
+    let buttons = [
+        (18.0, row_y, 36.0, 34.0),
+        (59.0, row_y, 36.0, 34.0),
+        (100.0, row_y, 36.0, 34.0),
+        (141.0, row_y, 36.0, 34.0),
+        (182.0, row_y, 36.0, 34.0),
+    ];
+    let new_tab = (12.0, row_y - 46.0, 212.0, 38.0);
     let stepper = (12.0, new_tab.1 - 38.0, 212.0, 32.0);
-    let tabs_start = 80.0;
-    let tabs_limit = (stepper.1 - 12.0).max(tabs_start + 42.0);
+    let tabs_start = 64.0;
+    let tabs_limit = (stepper.1 - 10.0).max(tabs_start + 42.0);
     let max_tabs = (((tabs_limit - tabs_start) / 42.0).floor() as usize).max(1);
     let mut tabs = Vec::new();
     let mut y = tabs_start;
@@ -1120,7 +1168,7 @@ fn rail_layout(app: &AppState, height: f64) -> RailLayout {
         tabs.push(RailTab { id: p.id, x: 12.0, y, w: 212.0, h: 40.0, close });
         y += 42.0;
     }
-    RailLayout { tabs, new_tab, split, refresh, clear, overflow, settings, stepper }
+    RailLayout { tabs, new_tab, stepper, buttons }
 }
 
 fn top_left_round_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
@@ -1132,23 +1180,6 @@ fn top_left_round_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f
     cr.line_to(x, y + r);
     cr.arc(x + r, y + r, r, std::f64::consts::PI, std::f64::consts::PI * 1.5);
     cr.close_path();
-}
-
-fn rail_action(cr: &cairo::Context, app: &AppState, r: (f64, f64, f64, f64), icon: &str, label: &str, shortcut: &str, accent: bool) {
-    let sch = app.current_scheme();
-    let ch = &sch.chrome;
-    let (x, y, w, h) = r;
-    if accent {
-        fill_round(cr, x, y, w, h, 10.0, ch.control_fill.0, ch.control_fill.1);
-        stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 10.0, if ch.light { Rgb::hex(0xFFFFFF) } else { ch.control_stroke.0 }, if ch.light { 0.95 } else { ch.control_stroke.1 }, 1.0);
-        draw_icon(cr, icon, x + 12.0, y + (h - 16.0) * 0.5, 16.0, sch.accent, 0.95);
-    } else {
-        draw_icon(cr, icon, x + 12.0, y + (h - 16.0) * 0.5, 16.0, ch.icon, 0.82);
-    }
-    text_ui_vcenter(cr, x + 36.0, y + h * 0.5, label, 12.5, if accent { 600 } else { 500 }, ch.icon, if accent { 1.0 } else { 0.9 }, "left");
-    if !shortcut.is_empty() {
-        text_mono_vcenter(cr, &app.font_family, x + w - 12.0, y + h * 0.5, shortcut, 9.8, 400, ch.dim, 0.85, "right");
-    }
 }
 
 fn draw_rail(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
@@ -1171,24 +1202,32 @@ fn draw_rail(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     let count = app.tabs.len();
     fill_round(cr, 196.0, 18.0, 24.0, 20.0, 6.0, Rgb::hex(0xFFFFFF), if ch.light { 0.55 } else { 0.10 });
     text_mono_vcenter(cr, &app.font_family, 208.0, 28.0, &count.to_string(), 11.0, 500, ch.dim, 1.0, "center");
-    text_ui_vcenter(cr, 18.0, 65.0, "OPEN TABS", 10.0, 600, Rgb::hex(if ch.light { 0x6B7280 } else { 0x8FA0B5 }), 1.0, "left");
     let layout = rail_layout(app, height);
     for tab in &layout.tabs {
         let Some(pane) = app.tab_by_id(tab.id) else { continue };
         let p = pane.borrow();
         let active = tab.id == app.active_id;
         let dragging = app.drag_tab.as_ref().map(|d| d.active && d.id == tab.id).unwrap_or(false);
+        let dy = tab_slide_offset(app, tab.id);
+        cr.save().ok();
+        cr.translate(0.0, dy + if dragging { -1.0 } else { 0.0 });
         if active {
-            if dragging { fill_round(cr, tab.x + 2.0, tab.y + 4.0, tab.w, tab.h, 10.0, Rgb::hex(0x000000), 0.22); }
+            if dragging {
+                for i in 0..3 {
+                    let s = 1.0 + i as f64 * 1.5;
+                    fill_round(cr, tab.x - s * 0.3, tab.y + 2.0 + i as f64 * 1.2, tab.w + s * 0.6, tab.h, 10.0 + s * 0.3, Rgb::hex(0x000000), 0.05 - i as f64 * 0.011);
+                }
+            }
             fill_round(cr, tab.x, tab.y, tab.w, tab.h, 10.0, ch.tab_active_fill, if ch.light { 0.98 } else { 1.0 });
-            stroke_round(cr, tab.x + 0.5, tab.y + 0.5, tab.w - 1.0, tab.h - 1.0, 10.0, if dragging { sch.accent } else { ch.tab_active_stroke.0 }, if dragging { 0.85 } else { ch.tab_active_stroke.1 }, if dragging { 1.5 } else { 1.0 });
+            stroke_round(cr, tab.x + 0.5, tab.y + 0.5, tab.w - 1.0, tab.h - 1.0, 10.0, ch.tab_active_stroke.0, ch.tab_active_stroke.1, 1.0);
         }
         let text_color = if active { ch.tab_active_text } else { ch.tab_inactive_text };
         let icon = app.tab_icon(tab.id);
-        if app.config.tab_show_icons {
+        let show_icon = app.config.tab_show_icons && icon != "none";
+        if show_icon {
             draw_tab_icon(cr, &icon, tab.x + 10.0, tab.y + 12.5, 15.0, if active { sch.accent } else { text_color }, if active { 0.95 } else { 0.85 });
         }
-        let tx = tab.x + if app.config.tab_show_icons { 34.0 } else { 12.0 };
+        let tx = tab.x + if show_icon { 34.0 } else { 12.0 };
         let max_tw = (tab.x + tab.w - if active { 34.0 } else { 12.0 } - tx).max(16.0);
         let title = if app.editing_tab == Some(tab.id) { format!("{}▏", app.edit_text) } else { p.title.clone() };
         let title = truncate_mono(cr, &app.font_family, &title, 12.5, if active { 600 } else { 400 }, max_tw);
@@ -1196,19 +1235,48 @@ fn draw_rail(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
         if let Some(cl) = tab.close {
             draw_icon(cr, "x", cl.0, cl.1, cl.2, if ch.light { Rgb::hex(0x525A67) } else { ch.dim }, 0.9);
         }
+        cr.restore().ok();
     }
-    rail_action(cr, app, layout.new_tab, "plus", "New tab", "Ctrl+Shift+T", true);
-    rail_action(cr, app, layout.split, "columns-2", "Split screen", "Ctrl+Shift+D", false);
-    rail_action(cr, app, layout.refresh, "refresh-cw", "Refresh fetch", "F5", false);
-    rail_action(cr, app, layout.clear, "x", "Clear terminal", "Ctrl+Shift+K", false);
-    rail_action(cr, app, layout.overflow, "more-horizontal", "More actions", "", false);
-    rail_action(cr, app, layout.settings, "sliders-horizontal", "Settings", "Ctrl+,", false);
+    // Thick New tab button
+    let nt = layout.new_tab;
+    fill_round(cr, nt.0, nt.1, nt.2, nt.3, 11.0, ch.control_fill.0, ch.control_fill.1);
+    stroke_round(cr, nt.0 + 0.5, nt.1 + 0.5, nt.2 - 1.0, nt.3 - 1.0, 11.0, if ch.light { Rgb::hex(0xFFFFFF) } else { ch.control_stroke.0 }, if ch.light { 0.95 } else { ch.control_stroke.1 }, 1.0);
+    draw_icon(cr, "plus", nt.0 + 14.0, nt.1 + 11.0, 16.0, sch.accent, 0.95);
+    text_ui_vcenter(cr, nt.0 + 38.0, nt.1 + nt.3 * 0.5, "New tab", 13.0, 600, ch.ink, 1.0, "left");
+    // Font stepper
     let st = layout.stepper;
     fill_round(cr, st.0, st.1, st.2, st.3, 9.0, ch.stepper_fill.0, ch.stepper_fill.1);
     stroke_round(cr, st.0 + 0.5, st.1 + 0.5, st.2 - 1.0, st.3 - 1.0, 9.0, ch.stepper_stroke.0, ch.stepper_stroke.1, 1.0);
     draw_icon(cr, "minus", st.0 + 10.0, st.1 + 9.5, 13.0, ch.icon, 0.9);
     text_mono_vcenter(cr, &app.font_family, st.0 + st.2 * 0.5, st.1 + st.3 * 0.5, &format!("{} px", app.config.font_size), 11.5, 500, ch.icon, 1.0, "center");
     draw_icon(cr, "plus", st.0 + st.2 - 23.0, st.1 + 9.5, 13.0, ch.icon, 0.9);
+    // Icon-only controls: Split, Refresh, Clear, More, Settings
+    let icons = ["columns-2", "refresh-cw", "trash", "more-horizontal", "sliders-horizontal"];
+    let names = ["Split screen", "Refresh fetch", "Clear terminal", "More actions", "Settings"];
+    for (i, rect) in layout.buttons.iter().enumerate() {
+        let (bx, by, bw, bh) = *rect;
+        let hovered = app.rail_hover == Some(i);
+        let is_active = i == 0 && app.is_split();
+        if hovered || is_active {
+            fill_round(cr, bx, by, bw, bh, 9.0, if is_active { sch.accent } else { ch.control_fill.0 }, if is_active { 0.14 } else { 0.16 });
+            stroke_round(cr, bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 9.0, if is_active { sch.accent } else { ch.control_stroke.0 }, if is_active { 0.38 } else { 0.24 }, 1.0);
+        }
+        let col = if is_active { sch.accent } else { ch.icon };
+        draw_icon(cr, icons[i], bx + (bw - 16.0) * 0.5, by + (bh - 16.0) * 0.5, 16.0, col, if hovered || is_active { 1.0 } else { 0.82 });
+    }
+    // Hover tooltip
+    if let Some(i) = app.rail_hover {
+        if let Some(rect) = layout.buttons.get(i) {
+            let label = names[i];
+            let tw = ui_width(cr, label, 11.0, 500) + 18.0;
+            let tx = (rect.0 + rect.2 * 0.5 - tw * 0.5).clamp(8.0, width - tw - 8.0);
+            let ty = rect.1 - 30.0;
+            fill_round(cr, tx + 1.0, ty + 2.0, tw, 24.0, 8.0, Rgb::hex(0x000000), 0.25);
+            fill_round(cr, tx, ty, tw, 24.0, 8.0, if sch.is_hacker() { Rgb::hex(0x08140C) } else { Rgb::hex(0x101827) }, 0.98);
+            stroke_round(cr, tx + 0.5, ty + 0.5, tw - 1.0, 23.0, 8.0, Rgb::hex(0xFFFFFF), 0.18, 1.0);
+            text_ui_vcenter(cr, tx + tw * 0.5, ty + 12.0, label, 11.0, 500, Rgb::hex(0xF2F4F8), 1.0, "center");
+        }
+    }
     text_mono_vcenter(cr, &app.font_family, 18.0, height - 13.0, "FinnOS Terminal 1.1.0", 10.5, 400, ch.dim, 0.75, "left");
     cr.restore().ok();
 }
@@ -1261,19 +1329,18 @@ fn setup_rail(app: &Rc<RefCell<AppState>>) {
                     }
                 }
                 if hit(layout.new_tab, x, y) { add_tab(&a); return glib::Propagation::Stop; }
-                if hit(layout.split, x, y) { toggle_split(&a); return glib::Propagation::Stop; }
-                if hit(layout.refresh, x, y) { refresh_fetch(&a); return glib::Propagation::Stop; }
-                if hit(layout.clear, x, y) {
-                    let active = a.borrow().active_pane();
-                    if let Some(p) = active { terminal::clear_screen(&a, &p); }
-                    return glib::Propagation::Stop;
+                for (i, rect) in layout.buttons.iter().enumerate() {
+                    if hit(*rect, x, y) {
+                        match i {
+                            0 => toggle_split(&a),
+                            1 => refresh_fetch(&a),
+                            2 => { let active = a.borrow().active_pane(); if let Some(p) = active { terminal::clear_screen(&a, &p); } }
+                            3 => { show_overflow_menu(&a, 520.0f64.min(f64::from(a.borrow().window.allocated_width()).max(1120.0) - 16.0), (height - 330.0).max(52.0)); }
+                            _ => open_settings(&a),
+                        }
+                        return glib::Propagation::Stop;
+                    }
                 }
-                if hit(layout.overflow, x, y) {
-                    let ww = f64::from(a.borrow().window.allocated_width()).max(1120.0);
-                    show_overflow_menu(&a, 520.0f64.min(ww - 16.0), (height - 330.0).max(52.0));
-                    return glib::Propagation::Stop;
-                }
-                if hit(layout.settings, x, y) { open_settings(&a); return glib::Propagation::Stop; }
                 if hit(layout.stepper, x, y) {
                     zoom_font(&a, if x < layout.stepper.0 + layout.stepper.2 * 0.5 { -1 } else { 1 });
                     return glib::Propagation::Stop;
@@ -1292,9 +1359,22 @@ fn setup_rail(app: &Rc<RefCell<AppState>>) {
     }
     {
         let a = app.clone();
-        app.borrow().rail.connect_motion_notify_event(move |_, ev| {
+        app.borrow().rail.connect_motion_notify_event(move |w, ev| {
+            let height = f64::from(w.allocated_height());
             let (x, y) = ev.position();
+            let layout = { let s = a.borrow(); rail_layout(&s, height) };
+            let hover = layout.buttons.iter().position(|r| hit(*r, x, y));
+            let changed = { let mut s = a.borrow_mut(); let c = s.rail_hover != hover; s.rail_hover = hover; c };
+            if changed { a.borrow().rail.queue_draw(); }
             update_tab_drag(&a, x, y);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let a = app.clone();
+        app.borrow().rail.connect_leave_notify_event(move |_, _| {
+            let changed = { let mut s = a.borrow_mut(); let c = s.rail_hover.is_some(); s.rail_hover = None; c };
+            if changed { a.borrow().rail.queue_draw(); }
             glib::Propagation::Proceed
         });
     }
@@ -1391,18 +1471,25 @@ fn setup_status(app: &Rc<RefCell<AppState>>) {
 
 const PANEL_DARK: u32 = 0x101827;
 
-fn draw_toggle(cr: &cairo::Context, x: f64, y: f64, on: bool, hacker: bool, light_theme: bool) {
-    let track = if on {
-        if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x007BFF) }
-    } else if light_theme { Rgb::hex(0xD5DAE3) } else { Rgb::hex(0xFFFFFF).mix(Rgb::hex(0x101827), 0.82) };
-    fill_round(cr, x, y, 38.0, 22.0, 11.0, track, if on { 1.0 } else { 0.45 });
-    let knob = if hacker && on { Rgb::hex(0x051008) } else if light_theme { Rgb::hex(0xFFFFFF) } else if on { Rgb::hex(0xEDE9E1) } else { Rgb::hex(0x9FB0C9) };
-    let kx = x + if on { 17.0 } else { 3.0 };
+fn draw_toggle(cr: &cairo::Context, x: f64, y: f64, progress: f64, hacker: bool, light_theme: bool) {
+    let t = progress.clamp(0.0, 1.0);
+    let on_col = if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x007BFF) };
+    let off_col = if light_theme { Rgb::hex(0xD5DAE3) } else { Rgb::hex(0xFFFFFF).mix(Rgb::hex(0x101827), 0.82) };
+    let track = off_col.mix(on_col, t);
+    fill_round(cr, x, y, 38.0, 22.0, 11.0, track, if light_theme { 1.0 } else { 0.45 + 0.55 * t });
+    let knob_off = if light_theme { Rgb::hex(0xFFFFFF) } else { Rgb::hex(0x9FB0C9) };
+    let knob_on = if hacker { Rgb::hex(0x051008) } else if light_theme { Rgb::hex(0xFFFFFF) } else { Rgb::hex(0xEDE9E1) };
+    let knob = knob_off.mix(knob_on, t);
+    let kx = x + 3.0 + 14.0 * t;
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.12);
+    cr.arc(kx + 9.0, y + 11.6, 9.0, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill(); cr.new_path();
     let (r, g, b) = knob.f();
     cr.set_source_rgba(r, g, b, 1.0);
-    cr.arc(kx + 9.0, y + 2.0 + 9.0, 9.0, 0.0, std::f64::consts::TAU);
+    cr.arc(kx + 9.0, y + 11.0, 9.0, 0.0, std::f64::consts::TAU);
     let _ = cr.fill(); cr.new_path();
 }
+
 
 fn draw_slider(cr: &cairo::Context, x: f64, y: f64, w: f64, frac: f64, color: Rgb, track: Rgb, track_a: f64) {
     fill_round(cr, x, y, w, 8.0, 4.0, track, track_a);
@@ -1428,110 +1515,135 @@ fn wrap_lines(cr: &cairo::Context, text: &str, size: f64, weight: u16, max_w: f6
     lines
 }
 
+fn overlay_toggle_progress(app: &AppState, id: &'static str, on: bool) -> f64 {
+    if let Some((from, to, started)) = app.overlay_toggles.get(id).copied() {
+        let t = (started.elapsed().as_secs_f64() / 0.16).clamp(0.0, 1.0);
+        let e = 1.0 - (1.0 - t) * (1.0 - t);
+        from + (to - from) * e
+    } else if on { 1.0 } else { 0.0 }
+}
+
+fn start_overlay_toggle(app: &Rc<RefCell<AppState>>, id: &'static str, from: bool, to: bool) {
+    app.borrow_mut().overlay_toggles.insert(id, (if from { 1.0 } else { 0.0 }, if to { 1.0 } else { 0.0 }, Instant::now()));
+    kick_anim(app);
+}
+
 fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     let _ = height;
     let sch = app.current_scheme();
     let hacker = sch.is_hacker();
-    let ch = &sch.chrome;
+    let light = sch.chrome.light;
     let px = width - 376.0;
-    let py = if hacker { 52.0 } else { 56.0 };
+    let py = 54.0;
     let pw = 360.0;
-    let ph = if hacker { 626.0 } else { 622.0 };
-    let ink = if hacker { Rgb::hex(0xCFFFE2) } else { Rgb::hex(0xF2F4F8) };
-    let dim = if hacker { Rgb::hex(0x57B985) } else { Rgb::hex(0x9FB0C9) };
-    let section = if hacker { Rgb::hex(0x57B985) } else { Rgb::hex(0xA9BAD2) };
-    let border = if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) };
-    let border_a = if hacker { 0.19 } else { 0.15 };
-    fill_round(cr, px + 4.0, py + 6.0, pw, ph, 18.0, Rgb::hex(0x000000), 0.35);
-    let panel_bg = if hacker { Rgb::hex(0x08140C) } else { Rgb::hex(PANEL_DARK) };
-    fill_round(cr, px, py, pw, ph, 18.0, panel_bg, 0.965);
-    stroke_round(cr, px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, 18.0, border, border_a, 1.0);
-    text_ui(cr, px + 20.0, py + 18.0, "Appearance", 17.0, 600, ink, 1.0, "left");
-    draw_icon(cr, "x", px + 324.0, py + 20.0, 16.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x9EA9BC) }, 0.95);
-    text_ui(cr, px + 20.0, py + 42.0, "Color, font and window", 12.0, 400, dim, 1.0, "left");
-    let scheme_y = if hacker { 88.0 } else { 92.0 };
-    text_ui(cr, px + 20.0, py + if hacker { 70.0 } else { 72.0 }, "COLOR SCHEME", 10.5, 600, section, 1.0, "left");
+    let ph = 600.0;
+    let ink = if light { Rgb::hex(0x0F141A) } else if hacker { Rgb::hex(0xCFFFE2) } else { sch.ink };
+    let dim = if light { Rgb::hex(0x525866) } else if hacker { Rgb::hex(0x57B985) } else { sch.dim };
+    let section = if light { Rgb::hex(0x6B7280) } else { dim };
+    let accent = if hacker { Rgb::hex(0x39FF88) } else { sch.accent };
+    let panel_bg = if light { Rgb::hex(0xFBF7EC) } else if hacker { Rgb::hex(0x08140C) } else { sch.panel.mix(sch.bg, 0.42) };
+    let panel_alpha = if light { 0.965 } else { 0.945 };
+    let border = if light { Rgb::hex(0x0F141A) } else if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) };
+    let border_a = if light { 0.12 } else if hacker { 0.22 } else { 0.16 };
+    // layered soft shadow, no hard offset blob
+    for i in 0..6 {
+        let spread = 4.0 + i as f64 * 3.0;
+        fill_round(cr, px - spread, py - spread * 0.30 + 5.0, pw + spread * 2.0, ph + spread, 20.0 + spread * 0.35, Rgb::hex(0x000000), 0.032 - i as f64 * 0.0045);
+    }
+    fill_round(cr, px, py, pw, ph, 20.0, panel_bg, panel_alpha);
+    stroke_round(cr, px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, 20.0, border, border_a, 1.0);
+    // subtle top highlight
+    let (hr, hg, hb) = (if light { 0.0 } else { 1.0 }, if light { 0.0 } else { 1.0 }, if light { 0.0 } else { 1.0 });
+    let hl = cairo::LinearGradient::new(px, py, px, py + 28.0);
+    hl.add_color_stop_rgba(0.0, hr, hg, hb, if light { 0.04 } else { 0.07 });
+    hl.add_color_stop_rgba(1.0, hr, hg, hb, 0.0);
+    let _ = cr.set_source(&hl);
+    cr.new_path();
+    cr.move_to(px + 20.0, py + 1.0); cr.line_to(px + pw - 20.0, py + 1.0);
+    cr.set_line_width(1.0); let _ = cr.stroke(); cr.new_path();
+    text_ui_vcenter(cr, px + 20.0, py + 25.0, "Appearance", 17.0, 600, ink, 1.0, "left");
+    draw_icon(cr, "x", px + 324.0, py + 17.0, 16.0, dim, 0.95);
+    // COLOR SCHEME
+    text_ui_vcenter(cr, px + 20.0, py + 57.0, "COLOR SCHEME", 10.0, 600, section, 0.95, "left");
     let schemes: Vec<_> = app.schemes.iter().take(8).collect();
     for (i, s) in schemes.iter().enumerate() {
         let col = i % 2;
         let row = i / 2;
-        let step = if hacker { 34.0 } else { 36.0 };
         let x = px + if col == 0 { 16.0 } else { 184.0 };
-        let y = py + scheme_y + row as f64 * step;
+        let y = py + 75.0 + row as f64 * 35.0;
         let selected = i as i32 == app.config.color_scheme;
         if selected {
-            let fill = if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) };
-            fill_round(cr, x, y, 160.0, 30.0, 8.0, fill, if hacker { 0.12 } else { 0.10 });
-            stroke_round(cr, x + 0.5, y + 0.5, 159.0, 29.0, 8.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x4DA3FF) }, if hacker { 1.0 } else { 0.6 }, 1.0);
+            fill_round(cr, x, y, 160.0, 30.0, 9.0, accent, if hacker { 0.13 } else { 0.14 });
+            stroke_round(cr, x + 0.5, y + 0.5, 159.0, 29.0, 9.0, accent, if light { 0.55 } else { 0.55 }, 1.2);
         }
         for (j, dot) in s.swatch.iter().enumerate() {
             let (r, g, b) = dot.f();
             cr.set_source_rgba(r, g, b, 1.0);
-            cr.arc(x + 8.0 + 2.5 + j as f64 * 9.0, y + 15.0, 2.5, 0.0, std::f64::consts::TAU);
+            cr.arc(x + 12.0 + j as f64 * 8.5, y + 15.0, 2.8, 0.0, std::f64::consts::TAU);
             let _ = cr.fill(); cr.new_path();
         }
-        let (tc, tw) = if selected { (ink, 600) } else if hacker { (Rgb::hex(0x9BD8B2), 400) } else { (Rgb::hex(0xC7D2E2), 400) };
-        text_ui_vcenter(cr, x + 52.0, y + 15.0, &s.name, 11.5, tw, tc, 1.0, "left");
+        let tc = if selected { ink } else { dim };
+        text_ui_vcenter(cr, x + 54.0, y + 15.0, &s.name, 11.5, if selected { 600 } else { 400 }, tc, if selected { 1.0 } else { 0.92 }, "left");
     }
     if !hacker {
-        text_ui(cr, px + 20.0, py + 248.0, "FONT", 10.5, 600, section, 1.0, "left");
-        fill_round(cr, px + 16.0, py + 266.0, 328.0, 38.0, 10.0, Rgb::hex(0xFFFFFF), 0.07);
-        stroke_round(cr, px + 16.5, py + 266.5, 327.0, 37.0, 10.0, Rgb::hex(0xFFFFFF), 0.14, 1.0);
-        text_ui(cr, px + 28.0, py + 277.0, &app.font_family, 12.5, 500, ink, 1.0, "left");
-        text_ui(cr, px + 132.0, py + 277.0, "· AaBb 0123", 12.5, 400, dim, 1.0, "left");
-        draw_icon(cr, "chevron-down", px + 318.0, py + 278.0, 14.0, dim, 0.9);
-        text_ui(cr, px + 20.0, py + 323.0, "Font size", 12.5, 400, Rgb::hex(0xD5DEEE), 1.0, "left");
-        let sx = px + 244.0; let sy = py + 312.0;
-        fill_round(cr, sx, sy, 100.0, 30.0, 9.0, Rgb::hex(0xFFFFFF), 0.07);
-        stroke_round(cr, sx + 0.5, sy + 0.5, 99.0, 29.0, 9.0, Rgb::hex(0xFFFFFF), 0.14, 1.0);
-        draw_icon(cr, "minus", sx + 8.0, sy + 8.5, 13.0, Rgb::hex(0xC7D2E2), 0.9);
-        text_mono(cr, &app.font_family, sx + 50.0, sy + 8.0, &format!("{} px", app.config.font_size), 11.5, 400, ink, 1.0, "center");
-        draw_icon(cr, "plus", sx + 79.0, sy + 8.5, 13.0, Rgb::hex(0xC7D2E2), 0.9);
-        text_ui(cr, px + 20.0, py + 356.0, "WINDOW", 10.5, 600, section, 1.0, "left");
-        text_ui(cr, px + 20.0, py + 380.0, "Blur background", 12.5, 400, Rgb::hex(0xE1E7F0), 1.0, "left");
-        draw_toggle(cr, px + 302.0, py + 376.0, app.config.blur_background, false, false);
-        text_ui(cr, px + 20.0, py + 414.0, "Transparency", 12.5, 400, Rgb::hex(0xE1E7F0), 1.0, "left");
-        text_mono(cr, &app.font_family, px + 334.0, py + 415.0, &format!("{:.0}%", app.config.transparency), 12.0, 400, Rgb::hex(0xDCE5F2), 1.0, "right");
-        draw_slider(cr, px + 20.0, py + 444.0, 320.0, app.config.transparency / 100.0, Rgb::hex(0x007BFF), Rgb::hex(0xFFFFFF), 0.15);
-        text_ui(cr, px + 20.0, py + 466.0, "0 % = opaque, 100 % = wallpaper only.", 10.5, 400, Rgb::hex(0xC1CEE0), 1.0, "left");
-        text_ui(cr, px + 20.0, py + 498.0, "Cursor blink", 12.5, 400, Rgb::hex(0xE1E7F0), 1.0, "left");
-        draw_toggle(cr, px + 302.0, py + 494.0, app.config.cursor_blink, false, false);
-        text_ui(cr, px + 20.0, py + 532.0, "Copy on select", 12.5, 400, Rgb::hex(0xE1E7F0), 1.0, "left");
-        draw_toggle(cr, px + 302.0, py + 528.0, app.config.copy_on_select, false, false);
-        cfg_rgb(cr, px + 20.0, py + 566.0, 320.0, 1.0, Rgb::hex(0xFFFFFF), 0.12);
-        text_ui(cr, px + 20.0, py + 580.0, "Changes apply live to every open tab and split pane.", 11.0, 400, Rgb::hex(0xC1CEE0), 1.0, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 228.0, "FONT", 10.0, 600, section, 0.95, "left");
+        fill_round(cr, px + 16.0, py + 244.0, 328.0, 38.0, 10.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.045 } else { 0.065 });
+        stroke_round(cr, px + 16.5, py + 244.5, 327.0, 37.0, 10.0, border, if light { 0.10 } else { 0.13 }, 1.0);
+        text_ui_vcenter(cr, px + 28.0, py + 263.0, &app.font_family, 12.5, 500, ink, 1.0, "left");
+        text_ui_vcenter(cr, px + 28.0 + ui_width(cr, &app.font_family, 12.5, 500) + 8.0, py + 263.0, "· AaBb 0123", 12.0, 400, dim, 0.9, "left");
+        draw_icon(cr, "chevron-down", px + 318.0, py + 256.0, 14.0, dim, 0.9);
+        text_ui_vcenter(cr, px + 20.0, py + 308.0, "Font size", 12.5, 400, ink, 0.92, "left");
+        let sx = px + 244.0; let sy = py + 292.0;
+        fill_round(cr, sx, sy, 100.0, 30.0, 9.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.045 } else { 0.065 });
+        stroke_round(cr, sx + 0.5, sy + 0.5, 99.0, 29.0, 9.0, border, if light { 0.10 } else { 0.13 }, 1.0);
+        draw_icon(cr, "minus", sx + 8.0, sy + 8.5, 13.0, ink, 0.85);
+        text_mono_vcenter(cr, &app.font_family, sx + 50.0, sy + 15.0, &format!("{} px", app.config.font_size), 11.5, 500, ink, 0.95, "center");
+        draw_icon(cr, "plus", sx + 79.0, sy + 8.5, 13.0, ink, 0.85);
+        text_ui_vcenter(cr, px + 20.0, py + 340.0, "WINDOW", 10.0, 600, section, 0.95, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 372.0, "Blur background", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 361.0, overlay_toggle_progress(app, "ov_blur", app.config.blur_background), false, light);
+        text_ui_vcenter(cr, px + 20.0, py + 406.0, "Transparency", 12.5, 400, ink, 0.92, "left");
+        text_mono_vcenter(cr, &app.font_family, px + 340.0, py + 406.0, &format!("{:.0}%", app.config.transparency), 11.5, 400, dim, 1.0, "right");
+        draw_slider(cr, px + 20.0, py + 430.0, 320.0, app.config.transparency / 100.0, accent, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.12 } else { 0.15 });
+        text_ui(cr, px + 20.0, py + 448.0, "0 % = opaque, 100 % = wallpaper only.", 10.5, 400, dim, 0.88, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 482.0, "Cursor blink", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 471.0, overlay_toggle_progress(app, "ov_cursor", app.config.cursor_blink), false, light);
+        text_ui_vcenter(cr, px + 20.0, py + 518.0, "Copy on select", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 507.0, overlay_toggle_progress(app, "ov_copy", app.config.copy_on_select), false, light);
+        cfg_rgb(cr, px + 20.0, py + 548.0, 320.0, 1.0, border, if light { 0.10 } else { 0.10 });
+        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply live to every open tab and split pane.", 10.8, 400, dim, 0.9, "left");
     } else {
-        text_ui(cr, px + 20.0, py + 232.0, "EFFECTS", 10.5, 600, section, 1.0, "left");
-        let effects: [(&str, bool); 6] = [
-            ("Regen", app.config.hacker_rain),
-            ("Scanlines", app.config.hacker_scanlines),
-            ("Vignette", app.config.hacker_vignette),
-            ("Wanderband", app.config.hacker_wanderband),
-            ("Glitch", app.config.hacker_glitch),
-            ("Cursor glow", app.config.hacker_cursor_glow),
+        text_ui_vcenter(cr, px + 20.0, py + 226.0, "EFFECTS", 10.0, 600, section, 0.95, "left");
+        let effects: [(&str, bool, &'static str); 6] = [
+            ("Rain", app.config.hacker_rain, "ov_h_rain"),
+            ("Scanlines", app.config.hacker_scanlines, "ov_h_scan"),
+            ("Vignette", app.config.hacker_vignette, "ov_h_vig"),
+            ("Wanderband", app.config.hacker_wanderband, "ov_h_wander"),
+            ("Glitch", app.config.hacker_glitch, "ov_h_glitch"),
+            ("Cursor glow", app.config.hacker_cursor_glow, "ov_h_glow"),
         ];
-        for (i, (label, on)) in effects.iter().enumerate() {
-            let y = py + 256.0 + i as f64 * 30.0;
-            text_ui(cr, px + 20.0, y, label, 12.5, 400, if *on { ink } else { Rgb::hex(0x7FA98D) }, 1.0, "left");
-            draw_toggle(cr, px + 302.0, y, *on, true, false);
+        for (i, (label, on, id)) in effects.iter().enumerate() {
+            let cy = py + 256.0 + i as f64 * 30.0;
+            text_ui_vcenter(cr, px + 20.0, cy, label, 12.5, 400, if *on { ink } else { dim }, if *on { 1.0 } else { 0.78 }, "left");
+            draw_toggle(cr, px + 302.0, cy - 11.0, overlay_toggle_progress(app, id, *on), true, false);
         }
-        text_ui(cr, px + 20.0, py + 446.0, "FETCH RAIN", 10.5, 600, section, 1.0, "left");
-        fill_round(cr, px + 20.0, py + 464.0, 320.0, 32.0, 10.0, Rgb::hex(0x0C2416), 1.0);
-        stroke_round(cr, px + 20.5, py + 464.5, 319.0, 31.0, 10.0, Rgb::hex(0x1E5E3A), 1.0, 1.0);
+        text_ui_vcenter(cr, px + 20.0, py + 446.0, "FETCH RAIN", 10.0, 600, section, 0.95, "left");
+        fill_round(cr, px + 20.0, py + 462.0, 320.0, 32.0, 10.0, Rgb::hex(0x0C2416), 1.0);
+        stroke_round(cr, px + 20.5, py + 462.5, 319.0, 31.0, 10.0, Rgb::hex(0x1E5E3A), 1.0, 1.0);
         for (i, label) in ["Off", "Subtle", "Strong"].iter().enumerate() {
             let sx = px + 23.0 + i as f64 * 104.0;
             let sel = app.config.fetch_rain == i as i32;
             if sel {
-                fill_round(cr, sx, py + 467.0, 102.0, 26.0, 8.0, Rgb::hex(0x39FF88), 0.15);
-                stroke_round(cr, sx + 0.5, py + 467.5, 101.0, 25.0, 8.0, Rgb::hex(0x39FF88), 1.0, 1.0);
+                fill_round(cr, sx, py + 465.0, 102.0, 26.0, 8.0, Rgb::hex(0x39FF88), 0.15);
+                stroke_round(cr, sx + 0.5, py + 465.5, 101.0, 25.0, 8.0, Rgb::hex(0x39FF88), 1.0, 1.0);
             }
-            text_ui(cr, sx + 51.0, py + 473.0, label, 12.0, 500, if sel { Rgb::hex(0xD9FFE6) } else { Rgb::hex(0x7FA98D) }, 1.0, "center");
+            text_ui_vcenter(cr, sx + 51.0, py + 478.0, label, 12.0, 500, if sel { Rgb::hex(0xD9FFE6) } else { Rgb::hex(0x7FA98D) }, 1.0, "center");
         }
-        text_ui(cr, px + 20.0, py + 514.0, "Only in the Hacker scheme. The fetch banner follows live.", 11.0, 400, Rgb::hex(0x6FD99A), 1.0, "left");
-        cfg_rgb(cr, px + 20.0, py + 560.0, 320.0, 1.0, Rgb::hex(0x39FF88), 0.15);
-        text_ui(cr, px + 20.0, py + 576.0, "Changes apply live to every open tab and split pane.", 11.0, 400, Rgb::hex(0x6FD99A), 1.0, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 512.0, "Only in the Hacker scheme. The fetch banner follows live.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
+        cfg_rgb(cr, px + 20.0, py + 548.0, 320.0, 1.0, Rgb::hex(0x39FF88), 0.15);
+        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply live to every open tab and split pane.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
     }
-    let _ = (ch, height);
+    let _ = accent;
 }
 
 struct SearchRects {
@@ -1604,23 +1716,30 @@ fn menu_height(entries: &[MenuEntry]) -> f64 {
 }
 
 fn draw_menu(cr: &cairo::Context, app: &AppState, x: f64, y: f64, w: f64, entries: &[MenuEntry]) {
-    let _ = app;
+    let sch = app.current_scheme();
+    let ch = &sch.chrome;
+    let light = ch.light;
     let h = menu_height(entries);
-    fill_round(cr, x + 3.0, y + 5.0, w, h, 14.0, Rgb::hex(0x000000), 0.32);
-    fill_round(cr, x, y, w, h, 14.0, Rgb::hex(0xF7F9FC), 0.985);
-    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 14.0, Rgb::hex(0x0F141A), 0.12, 1.0);
+    for i in 0..5 {
+        let spread = 2.0 + i as f64 * 2.5;
+        fill_round(cr, x - spread, y - spread * 0.3 + 4.0, w + spread * 2.0, h + spread, 15.0 + spread * 0.3, Rgb::hex(0x000000), 0.030 - i as f64 * 0.005);
+    }
+    let fill = if light { Rgb::hex(0xF8FAFD) } else { sch.panel.mix(sch.bg, 0.25) };
+    let border = if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) };
+    fill_round(cr, x, y, w, h, 14.0, fill, 0.975);
+    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 14.0, border, if light { 0.10 } else { 0.14 }, 1.0);
     let mut cy = y + 6.0;
     for (i, e) in entries.iter().enumerate() {
         if e.separator {
-            cfg_rgb(cr, x + 10.0, cy + 4.0, w - 20.0, 1.0, Rgb::hex(0x0F141A), 0.09);
+            cfg_rgb(cr, x + 10.0, cy + 4.0, w - 20.0, 1.0, border, if light { 0.08 } else { 0.10 });
             cy += 9.0;
             continue;
         }
         let hovered = app.menu_hover == Some(i);
         if hovered && e.enabled {
-            fill_round(cr, x + 6.0, cy, w - 12.0, 32.0, 8.0, Rgb::hex(0x0072E5), 1.0);
+            fill_round(cr, x + 6.0, cy, w - 12.0, 32.0, 9.0, sch.accent, if light { 0.14 } else { 0.18 });
         }
-        let fg = if hovered && e.enabled { Rgb::hex(0xFFFFFF) } else { Rgb::hex(0x0F141A) };
+        let fg = if hovered && e.enabled { if light { sch.accent } else { ch.ink } } else { ch.ink };
         let fg_a = if e.enabled { 1.0 } else { 0.38 };
         let mut lx = x + 12.0;
         if !e.icon.is_empty() {
@@ -1629,60 +1748,60 @@ fn draw_menu(cr: &cairo::Context, app: &AppState, x: f64, y: f64, w: f64, entrie
         }
         text_ui_vcenter(cr, lx, cy + 16.0, &e.label, 13.0, 500, fg, fg_a, "left");
         if !e.shortcut.is_empty() {
-            let sc_col = if hovered && e.enabled { Rgb::hex(0xFFFFFF) } else { Rgb::hex(0x6B7480) };
-            text_mono_vcenter(cr, &app.font_family, x + w - 12.0, cy + 16.0, &e.shortcut, 10.5, 400, sc_col, if hovered && e.enabled { 0.85 } else { fg_a }, "right");
+            let sc_col = if hovered && e.enabled { if light { sch.accent } else { ch.dim } } else { ch.dim };
+            text_mono_vcenter(cr, &app.font_family, x + w - 12.0, cy + 16.0, &e.shortcut, 10.5, 400, sc_col, if hovered && e.enabled { 0.90 } else { fg_a * 0.85 }, "right");
         }
         cy += 32.0;
     }
 }
 
-fn draw_alert(cr: &cairo::Context, app: &AppState, width: f64, height: f64, title: &str, body: &str, confirm: &str, danger: bool, icon: &str, icon_color: Rgb, icon_bg: Rgb) {
-    cfg_rgb(cr, 0.0, 0.0, width, height, Rgb::hex(0x050A12), 0.74);
-    let pw = 420.0;
-    let ph = 212.0;
-    let x = (width - pw) * 0.5;
-    let y = (height - ph) * 0.5;
-    let sch = app.current_scheme();
-    let ch = &sch.chrome;
-    fill_round(cr, x + 3.0, y + 5.0, pw, ph, 20.0, Rgb::hex(0x000000), 0.35);
-    fill_round(cr, x, y, pw, ph, 20.0, Rgb::hex(PANEL_DARK), 0.985);
-    stroke_round(cr, x + 0.5, y + 0.5, pw - 1.0, ph - 1.0, 20.0, Rgb::hex(0xFFFFFF), 0.22, 1.0);
-    let iw = 36.0;
-    let ix = x + (pw - iw) * 0.5;
-    let iy = y + 24.0;
-    let (r, g, b) = icon_bg.f();
-    cr.set_source_rgba(r, g, b, 0.16);
-    cr.arc(ix + 18.0, iy + 18.0, 18.0, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill(); cr.new_path();
-    let (r, g, b) = icon_color.f();
-    cr.set_source_rgba(r, g, b, 0.55);
-    cr.set_line_width(1.0);
-    cr.arc(ix + 18.0, iy + 18.0, 18.0, 0.0, std::f64::consts::TAU);
-    let _ = cr.stroke(); cr.new_path();
-    draw_icon(cr, icon, ix + 8.0, iy + 8.0, 20.0, icon_color, 0.95);
-    text_ui(cr, x + pw * 0.5, y + 72.0, title, 18.0, 600, Rgb::hex(0xF2F4F8), 1.0, "center");
-    let lines = wrap_lines(cr, body, 12.5, 400, 340.0);
-    for (i, line) in lines.iter().enumerate() {
-        text_ui(cr, x + pw * 0.5, y + 102.0 + i as f64 * 18.0, line, 12.5, 400, Rgb::hex(0xB8C4D8), 1.0, "center");
-    }
-    let bw1 = 110.0; let bw2 = 150.0; let gap = 10.0;
-    let bx = x + (pw - bw1 - bw2 - gap) * 0.5;
-    let by = y + 160.0;
-    fill_round(cr, bx, by, bw1, 34.0, 10.0, Rgb::hex(0xFFFFFF), 0.07);
-    stroke_round(cr, bx + 0.5, by + 0.5, bw1 - 1.0, 33.0, 10.0, Rgb::hex(0xFFFFFF), 0.14, 1.0);
-    text_ui_vcenter(cr, bx + bw1 * 0.5, by + 17.0, "Cancel", 13.0, 500, Rgb::hex(0xF2F4F8), 1.0, "center");
-    let cfill = if danger { Rgb::hex(0xB8524C) } else { Rgb::hex(0x007BFF) };
-    fill_round(cr, bx + bw1 + gap, by, bw2, 34.0, 10.0, cfill, 1.0);
-    text_ui_vcenter(cr, bx + bw1 + gap + bw2 * 0.5, by + 17.0, confirm, 13.0, 600, Rgb::hex(0xFFFFFF), 1.0, "center");
-    let _ = ch;
+fn alert_metrics(width: f64, height: f64) -> (f64, f64, f64, f64) {
+    let pw = 460.0; let ph = 200.0;
+    ((width - pw) * 0.5, (height - ph) * 0.5, pw, ph)
 }
 
 fn alert_buttons(width: f64, height: f64) -> ((f64, f64, f64, f64), (f64, f64, f64, f64)) {
-    let pw = 420.0; let ph = 212.0;
-    let x = (width - pw) * 0.5; let y = (height - ph) * 0.5;
-    let bw1 = 110.0; let bw2 = 150.0; let gap = 10.0;
-    let bx = x + (pw - bw1 - bw2 - gap) * 0.5; let by = y + 160.0;
+    let (x, y, pw, ph) = alert_metrics(width, height);
+    let bw1 = 92.0; let bw2 = 132.0; let gap = 10.0;
+    let bx = x + pw - 24.0 - bw1 - gap - bw2;
+    let by = y + ph - 24.0 - 34.0;
     ((bx, by, bw1, 34.0), (bx + bw1 + gap, by, bw2, 34.0))
+}
+
+fn draw_alert(cr: &cairo::Context, app: &AppState, width: f64, height: f64, title: &str, body: &str, confirm: &str, danger: bool, icon: &str, icon_color: Rgb, icon_bg: Rgb) {
+    let (x, y, pw, ph) = alert_metrics(width, height);
+    let sch = app.current_scheme();
+    let ch = &sch.chrome;
+    let light = ch.light;
+    cfg_rgb(cr, 0.0, 0.0, width, height, Rgb::hex(0x050A12), if light { 0.42 } else { 0.62 });
+    for i in 0..6 {
+        let spread = 4.0 + i as f64 * 3.0;
+        fill_round(cr, x - spread, y - spread * 0.3 + 6.0, pw + spread * 2.0, ph + spread, 22.0 + spread * 0.35, Rgb::hex(0x000000), 0.034 - i as f64 * 0.0048);
+    }
+    let fill = if light { Rgb::hex(0xFBF7EC) } else { sch.panel.mix(sch.bg, 0.35) };
+    let ink = if light { Rgb::hex(0x0F141A) } else { ch.ink };
+    let dim = if light { Rgb::hex(0x525866) } else { ch.dim };
+    let border = if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) };
+    fill_round(cr, x, y, pw, ph, 20.0, fill, 0.975);
+    stroke_round(cr, x + 0.5, y + 0.5, pw - 1.0, ph - 1.0, 20.0, border, if light { 0.10 } else { 0.15 }, 1.0);
+    // accent strip on top-left icon well
+    fill_round(cr, x + 24.0, y + 24.0, 40.0, 40.0, 12.0, icon_bg, if light { 0.18 } else { 0.16 });
+    stroke_round(cr, x + 24.5, y + 24.5, 39.0, 39.0, 12.0, icon_bg, 0.35, 1.0);
+    draw_icon(cr, icon, x + 36.0, y + 36.0, 16.0, icon_color, 0.96);
+    text_ui_vcenter(cr, x + 78.0, y + 37.0, title, 16.5, 600, ink, 1.0, "left");
+    text_ui_vcenter(cr, x + 78.0, y + 58.0, if danger { "This action needs your confirmation" } else { "Confirm to continue" }, 11.0, 400, dim, 0.9, "left");
+    draw_icon(cr, "x", x + pw - 38.0, y + 18.0, 15.0, dim, 0.85);
+    let lines = wrap_lines(cr, body, 12.5, 400, pw - 48.0);
+    for (i, line) in lines.iter().enumerate() {
+        text_ui(cr, x + 24.0, y + 84.0 + i as f64 * 18.0, line, 12.5, 400, dim, 0.96, "left");
+    }
+    let ((bx, by, bw1, bh), (cx, cy, bw2, _)) = alert_buttons(width, height);
+    fill_round(cr, bx, by, bw1, bh, 10.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.06 } else { 0.07 });
+    stroke_round(cr, bx + 0.5, by + 0.5, bw1 - 1.0, bh - 1.0, 10.0, border, if light { 0.10 } else { 0.14 }, 1.0);
+    text_ui_vcenter(cr, bx + bw1 * 0.5, by + bh * 0.5, "Cancel", 13.0, 500, ink, 0.95, "center");
+    let cfill = if danger { Rgb::hex(0xD65450) } else { sch.accent };
+    fill_round(cr, cx, cy, bw2, bh, 10.0, cfill, 1.0);
+    text_ui_vcenter(cr, cx + bw2 * 0.5, cy + bh * 0.5, confirm, 13.0, 600, Rgb::hex(0xFFFFFF), 1.0, "center");
 }
 
 fn draw_extended(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
@@ -1776,29 +1895,44 @@ fn draw_toasts(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
 fn draw_icon_picker(cr: &cairo::Context, app: &AppState, width: f64, height: f64, tab_id: u64, selected: &str) {
     let sch = app.current_scheme();
     let hacker = sch.is_hacker();
-    let (x, y, pw, ph, gx, gy, cw, gap) = icon_picker_rects(width, height);
-    fill_round(cr, 0.0, 0.0, width, height, 0.0, Rgb::hex(0x050A12), 0.42);
-    fill_round(cr, x + 3.0, y + 6.0, pw, ph, 18.0, Rgb::hex(0x000000), 0.34);
-    fill_round(cr, x, y, pw, ph, 18.0, if hacker { Rgb::hex(0x08140C) } else { Rgb::hex(0x101827) }, 0.985);
-    stroke_round(cr, x + 0.5, y + 0.5, pw - 1.0, ph - 1.0, 18.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) }, if hacker { 0.22 } else { 0.20 }, 1.0);
-    text_ui_vcenter(cr, x + 20.0, y + 28.0, "Choose tab icon", 16.0, 600, Rgb::hex(0xF2F4F8), 1.0, "left");
-    let title = app.tab_by_id(tab_id).map(|p| p.borrow().title.clone()).unwrap_or_default();
-    text_ui_vcenter(cr, x + 20.0, y + 52.0, &format!("Tab · {}", truncate_ui(cr, &title, 11.5, 400, pw - 100.0)), 11.5, 400, Rgb::hex(0x9FB0C9), 1.0, "left");
-    draw_icon(cr, "x", x + pw - 38.0, y + 20.0, 16.0, Rgb::hex(0x9FB0C9), 0.9);
-    let current = render::normalize_tab_icon(selected);
-    for (i, (id, label)) in render::TAB_ICON_CHOICES.iter().enumerate() {
-        let col = i % 5; let row = i / 5;
-        let tx = gx + col as f64 * (cw + gap);
-        let ty = gy + row as f64 * (60.0 + gap);
-        let sel = *id == current;
-        fill_round(cr, tx, ty, cw, 60.0, 10.0, if sel { Rgb::hex(0x4DA3FF) } else { Rgb::hex(0xFFFFFF) }, if sel { 0.18 } else { 0.055 });
-        if sel {
-            stroke_round(cr, tx + 0.5, ty + 0.5, cw - 1.0, 59.0, 10.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x4DA3FF) }, 0.80, 1.4);
-        }
-        draw_icon(cr, id, tx + cw * 0.5 - 11.0, ty + 12.0, 22.0, if sel { if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x7FB6FF) } } else { Rgb::hex(0xD3DCE8) }, if sel { 1.0 } else { 0.88 });
-        text_ui_vcenter(cr, tx + cw * 0.5, ty + 46.0, label, 10.5, if sel { 600 } else { 400 }, if sel { Rgb::hex(0xF2F4F8) } else { Rgb::hex(0x9FB0C9) }, 1.0, "center");
+    let (x, y, pw, ph, gx, gy) = icon_picker_rects(width, height);
+    fill_round(cr, 0.0, 0.0, width, height, 0.0, Rgb::hex(0x050A12), 0.40);
+    for i in 0..5 {
+        let spread = 3.0 + i as f64 * 3.0;
+        fill_round(cr, x - spread, y - spread * 0.35 + 5.0, pw + spread * 2.0, ph + spread, 26.0, Rgb::hex(0x000000), 0.030 - i as f64 * 0.005);
     }
-    text_ui_vcenter(cr, x + pw * 0.5, y + ph - 24.0, "Click an icon to apply · Esc to close", 11.0, 400, Rgb::hex(0x8493A8), 1.0, "center");
+    let panel = if hacker { Rgb::hex(0x08140C) } else { Rgb::hex(0x1A1F26) };
+    fill_round(cr, x, y, pw, ph, 24.0, panel, 0.988);
+    stroke_round(cr, x + 0.5, y + 0.5, pw - 1.0, ph - 1.0, 24.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) }, if hacker { 0.22 } else { 0.16 }, 1.0);
+    text_ui_vcenter(cr, x + 26.0, y + 32.0, "Icon for the tab", 20.0, 600, Rgb::hex(0xF5F7FA), 1.0, "left");
+    text_mono_vcenter(cr, &app.font_family, x + pw - 26.0, y + 33.0, "Ctrl+Shift+E", 10.5, 400, Rgb::hex(0x9AA7B8), 0.95, "right");
+    let current = if selected == "none" { "none".to_owned() } else { render::normalize_tab_icon(selected) };
+    for (i, (id, _label)) in render::TAB_ICON_CHOICES.iter().enumerate() {
+        let col = i % 8; let row = i / 8;
+        let tx = gx + col as f64 * (62.0 + 12.0);
+        let ty = gy + row as f64 * (62.0 + 12.0);
+        let sel = *id == current;
+        if sel {
+            fill_round(cr, tx - 3.0, ty - 3.0, 68.0, 68.0, 19.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x4DA3FF) }, 0.24);
+        }
+        fill_round(cr, tx, ty, 62.0, 62.0, 16.0, if sel { Rgb::hex(0xEAF3FF) } else { Rgb::hex(0xF6F7FA) }, 1.0);
+        if sel {
+            stroke_round(cr, tx + 0.75, ty + 0.75, 60.5, 60.5, 16.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x2D8CFF) }, 1.0, 2.0);
+        }
+        draw_icon(cr, id, tx + 18.0, ty + 18.0, 26.0, Rgb::hex(0x161B22), 0.95);
+    }
+    text_ui_vcenter(cr, x + 26.0, gy + 148.0 + 16.0, "Shown left of the tab title · right-click a tab to change it.", 11.5, 400, Rgb::hex(0xB8C2D0), 0.92, "left");
+    let by = y + ph - 58.0;
+    let none_sel = current == "none";
+    fill_round(cr, x + 26.0, by, 96.0, 36.0, 11.0, if none_sel { Rgb::hex(0xEAF3FF) } else { Rgb::hex(0xF2F4F8) }, 1.0);
+    if none_sel { stroke_round(cr, x + 26.5, by + 0.5, 95.0, 35.0, 11.0, Rgb::hex(0x2D8CFF), 1.0, 1.5); }
+    text_ui_vcenter(cr, x + 74.0, by + 18.0, "No icon", 12.5, 600, Rgb::hex(0x161B22), 1.0, "center");
+    fill_round(cr, x + 134.0, by, 96.0, 36.0, 11.0, if hacker { Rgb::hex(0x1E7A45) } else { Rgb::hex(0x1E88FF) }, 1.0);
+    text_ui_vcenter(cr, x + 182.0, by + 18.0, "Close", 12.5, 600, Rgb::hex(0xFFFFFF), 1.0, "center");
+    let title = app.tab_by_id(tab_id).map(|p| p.borrow().title.clone()).unwrap_or_default();
+    let sel_name = render::TAB_ICON_CHOICES.iter().find(|(id, _)| *id == current).map(|(_, l)| *l).unwrap_or("None");
+    let status = format!("Selected: {} · {}", sel_name, truncate_ui(cr, &title, 11.0, 400, 190.0));
+    text_ui_vcenter(cr, x + pw - 26.0, by + 18.0, &status, 11.0, 400, Rgb::hex(0xB8C2D0), 0.95, "right");
 }
 
 fn draw_overlay_canvas(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
@@ -1873,10 +2007,12 @@ pub(crate) fn open_icon_picker(app: &Rc<RefCell<AppState>>, id: Option<u64>) {
     sync_overlay(app);
 }
 
-fn icon_picker_rects(width: f64, height: f64) -> (f64, f64, f64, f64, f64, f64, f64, f64) {
-    let pw = 500.0; let ph = 430.0;
+fn icon_picker_rects(width: f64, height: f64) -> (f64, f64, f64, f64, f64, f64) {
+    let pw = 640.0; let ph = 352.0;
     let x = (width - pw) * 0.5; let y = (height - ph) * 0.5;
-    (x, y, pw, ph, x + 20.0, y + 78.0, 84.0, 10.0)
+    let gx = x + (pw - (8.0 * 62.0 + 7.0 * 12.0)) * 0.5;
+    let gy = y + 86.0;
+    (x, y, pw, ph, gx, gy)
 }
 
 fn apply_tab_icon(app: &Rc<RefCell<AppState>>, tab_id: u64, icon: &str) {
@@ -1914,7 +2050,7 @@ fn show_main_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "x", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
+    { let a = app.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
     show_menu(app, x, y, 280.0, items, "menu");
 }
 
@@ -1936,7 +2072,7 @@ fn show_overflow_menu(app: &Rc<RefCell<AppState>>, right_x: f64, y: f64) {
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("New Tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Open Split Screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "x", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
+    { let a = app.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
     let _ = has_sel;
     show_menu(app, right_x - 292.0, y, 292.0, items, "overflow");
 }
@@ -2020,7 +2156,7 @@ pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &im
     { let a = app.clone(); items.push(MenuEntry::action("New Tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Open Split Screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
     items.push(MenuEntry::sep());
-    { let a = app.clone(); let p = pane.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "x", true, move || terminal::clear_screen(&a, &p))); }
+    { let a = app.clone(); let p = pane.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "trash", true, move || terminal::clear_screen(&a, &p))); }
     show_menu(app, wx as f64, wy as f64, 292.0, items, "context");
 }
 
@@ -2065,20 +2201,18 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                     let sch = a.borrow().current_scheme();
                     let hacker = sch.is_hacker();
                     let px = width - 376.0;
-                    let py = if hacker { 52.0 } else { 56.0 };
-                    let pw = 360.0; let ph = if hacker { 626.0 } else { 622.0 };
-                    if hit((px + 308.0, py + 8.0, 40.0, 36.0), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
+                    let py = 54.0;
+                    let pw = 360.0; let ph = 600.0;
+                    if hit((px + 306.0, py + 6.0, 44.0, 40.0), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
                     if !hit((px, py, pw, ph), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
-                    let scheme_y = if hacker { 88.0 } else { 92.0 };
-                    let step = if hacker { 34.0 } else { 36.0 };
                     let n_schemes = a.borrow().schemes.len().min(8);
                     for i in 0..n_schemes {
                         let cx = px + if i % 2 == 0 { 16.0 } else { 184.0 };
-                        let cy = py + scheme_y + (i / 2) as f64 * step;
+                        let cy = py + 75.0 + (i / 2) as f64 * 35.0;
                         if hit((cx, cy, 160.0, 30.0), x, y) { set_scheme(&a, i as i32); return glib::Propagation::Stop; }
                     }
                     if !hacker {
-                        if hit((px + 16.0, py + 266.0, 328.0, 38.0), x, y) {
+                        if hit((px + 16.0, py + 244.0, 328.0, 38.0), x, y) {
                             let fonts = config::monospace_fonts();
                             let cur_f = a.borrow().font_family.clone();
                             let pos = fonts.iter().position(|f| f == &cur_f).unwrap_or(0);
@@ -2086,44 +2220,63 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                             set_font_family(&a, &next);
                             return glib::Propagation::Stop;
                         }
-                        if hit((px + 244.0, py + 312.0, 100.0, 30.0), x, y) {
+                        if hit((px + 244.0, py + 292.0, 100.0, 30.0), x, y) {
                             zoom_font(&a, if x < px + 244.0 + 50.0 { -1 } else { 1 });
                             return glib::Propagation::Stop;
                         }
-                        if hit((px + 302.0, py + 376.0, 38.0, 22.0), x, y) {
-                            { let mut s = a.borrow_mut(); s.config.blur_background = !s.config.blur_background; s.config.save(); }
-                            a.borrow().queue_draw_all(); return glib::Propagation::Stop;
+                        if hit((px + 302.0, py + 360.0, 38.0, 24.0), x, y) {
+                            let before = a.borrow().config.blur_background;
+                            { let mut s = a.borrow_mut(); s.config.blur_background = !before; s.config.save(); }
+                            start_overlay_toggle(&a, "ov_blur", before, !before);
+                            a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            return glib::Propagation::Stop;
                         }
-                        if hit((px + 20.0, py + 436.0, 320.0, 24.0), x, y) {
+                        if hit((px + 20.0, py + 426.0, 320.0, 24.0), x, y) {
                             drag.set(true);
                             let frac = ((x - (px + 20.0)) / 320.0).clamp(0.0, 1.0);
                             { let mut s = a.borrow_mut(); s.config.transparency = (frac * 100.0).round(); s.config.save(); }
                             a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
                             return glib::Propagation::Stop;
                         }
-                        if hit((px + 302.0, py + 494.0, 38.0, 22.0), x, y) {
-                            { let mut s = a.borrow_mut(); s.config.cursor_blink = !s.config.cursor_blink; s.config.save(); }
-                            a.borrow().queue_draw_all(); return glib::Propagation::Stop;
+                        if hit((px + 302.0, py + 470.0, 38.0, 24.0), x, y) {
+                            let before = a.borrow().config.cursor_blink;
+                            { let mut s = a.borrow_mut(); s.config.cursor_blink = !before; s.config.save(); }
+                            start_overlay_toggle(&a, "ov_cursor", before, !before);
+                            a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            return glib::Propagation::Stop;
                         }
-                        if hit((px + 302.0, py + 528.0, 38.0, 22.0), x, y) {
-                            { let mut s = a.borrow_mut(); s.config.copy_on_select = !s.config.copy_on_select; s.config.save(); }
-                            a.borrow().overlay_canvas.queue_draw(); return glib::Propagation::Stop;
+                        if hit((px + 302.0, py + 506.0, 38.0, 24.0), x, y) {
+                            let before = a.borrow().config.copy_on_select;
+                            { let mut s = a.borrow_mut(); s.config.copy_on_select = !before; s.config.save(); }
+                            start_overlay_toggle(&a, "ov_copy", before, !before);
+                            a.borrow().overlay_canvas.queue_draw();
+                            return glib::Propagation::Stop;
                         }
                     } else {
+                        let ids: [&'static str; 6] = ["ov_h_rain", "ov_h_scan", "ov_h_vig", "ov_h_wander", "ov_h_glitch", "ov_h_glow"];
                         for i in 0..6 {
-                            let ty = py + 256.0 + i as f64 * 30.0;
-                            if hit((px + 302.0, ty, 38.0, 22.0), x, y) {
-                                let mut s = a.borrow_mut();
-                                match i {
-                                    0 => s.config.hacker_rain = !s.config.hacker_rain,
-                                    1 => s.config.hacker_scanlines = !s.config.hacker_scanlines,
-                                    2 => s.config.hacker_vignette = !s.config.hacker_vignette,
-                                    3 => s.config.hacker_wanderband = !s.config.hacker_wanderband,
-                                    4 => s.config.hacker_glitch = !s.config.hacker_glitch,
-                                    _ => s.config.hacker_cursor_glow = !s.config.hacker_cursor_glow,
+                            let cy = py + 256.0 + i as f64 * 30.0;
+                            if hit((px + 302.0, cy - 11.0, 38.0, 24.0), x, y) {
+                                let before = {
+                                    let s = a.borrow();
+                                    match i {
+                                        0 => s.config.hacker_rain, 1 => s.config.hacker_scanlines, 2 => s.config.hacker_vignette,
+                                        3 => s.config.hacker_wanderband, 4 => s.config.hacker_glitch, _ => s.config.hacker_cursor_glow,
+                                    }
+                                };
+                                {
+                                    let mut s = a.borrow_mut();
+                                    match i {
+                                        0 => s.config.hacker_rain = !before,
+                                        1 => s.config.hacker_scanlines = !before,
+                                        2 => s.config.hacker_vignette = !before,
+                                        3 => s.config.hacker_wanderband = !before,
+                                        4 => s.config.hacker_glitch = !before,
+                                        _ => s.config.hacker_cursor_glow = !before,
+                                    }
+                                    s.config.save();
                                 }
-                                s.config.save();
-                                drop(s);
+                                start_overlay_toggle(&a, ids[i], before, !before);
                                 a.borrow().queue_draw_all();
                                 a.borrow().overlay_canvas.queue_draw();
                                 redraw_settings(&a);
@@ -2131,7 +2284,7 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                             }
                         }
                         for i in 0..3 {
-                            if hit((px + 20.0 + i as f64 * 104.0, py + 464.0, 104.0, 32.0), x, y) {
+                            if hit((px + 20.0 + i as f64 * 104.0, py + 462.0, 104.0, 32.0), x, y) {
                                 { let mut s = a.borrow_mut(); s.config.fetch_rain = i as i32; s.config.save(); }
                                 a.borrow().overlay_canvas.queue_draw();
                                 return glib::Propagation::Stop;
@@ -2186,38 +2339,48 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                 5 => {
                     if button == 1 {
                         let (cancel, confirm) = alert_buttons(width, height);
-                        if hit(cancel, x, y) { close_overlay(&a); return glib::Propagation::Stop; }
+                        let (ax, ay, aw, ah) = alert_metrics(width, height);
+                        if hit(cancel, x, y) || hit((ax + aw - 46.0, ay + 10.0, 36.0, 36.0), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
                         if hit(confirm, x, y) {
                             let cb = { let s = a.borrow(); match &s.overlay { OverlayState::Alert { on_confirm, .. } => on_confirm.clone(), _ => return glib::Propagation::Stop } };
                             close_overlay(&a);
                             cb();
                             return glib::Propagation::Stop;
                         }
-                        if !hit(((width - 420.0) * 0.5, (height - 212.0) * 0.5, 420.0, 212.0), x, y) { close_overlay(&a); }
+                        if !hit((ax, ay, aw, ah), x, y) { close_overlay(&a); }
                     }
                     glib::Propagation::Stop
                 }
                 6 => {
                     if button == 1 {
                         let (cancel, confirm) = alert_buttons(width, height);
-                        if hit(cancel, x, y) { close_overlay(&a); terminal::cancel_paste(&a); return glib::Propagation::Stop; }
+                        let (ax, ay, aw, ah) = alert_metrics(width, height);
+                        if hit(cancel, x, y) || hit((ax + aw - 46.0, ay + 10.0, 36.0, 36.0), x, y) { close_overlay(&a); terminal::cancel_paste(&a); return glib::Propagation::Stop; }
                         if hit(confirm, x, y) { close_overlay(&a); terminal::confirm_paste(&a); return glib::Propagation::Stop; }
                     }
                     glib::Propagation::Stop
                 }
                 8 => {
                     if button == 1 {
-                        let (tab_id, current) = { let s = a.borrow(); match &s.overlay { OverlayState::IconPicker { tab_id, selected } => (*tab_id, selected.clone()), _ => return glib::Propagation::Stop } };
-                        let (px, py, pw, ph, gx, gy, cw, gap) = icon_picker_rects(width, height);
+                        let tab_id = { let s = a.borrow(); match &s.overlay { OverlayState::IconPicker { tab_id, .. } => *tab_id, _ => return glib::Propagation::Stop } };
+                        let (px, py, pw, ph, gx, gy) = icon_picker_rects(width, height);
                         if hit((px, py, pw, ph), x, y) {
-                            if hit((px + pw - 46.0, py + 12.0, 36.0, 36.0), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
+                            let by = py + ph - 58.0;
+                            if hit((px + 26.0, by, 96.0, 36.0), x, y) {
+                                apply_tab_icon(&a, tab_id, "none");
+                                { if let OverlayState::IconPicker { selected, .. } = &mut a.borrow_mut().overlay { *selected = "none".into(); } }
+                                a.borrow().overlay_canvas.queue_draw();
+                                return glib::Propagation::Stop;
+                            }
+                            if hit((px + 134.0, by, 96.0, 36.0), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
                             for (i, (id, _)) in render::TAB_ICON_CHOICES.iter().enumerate() {
-                                let col = i % 5; let row = i / 5;
-                                let tx = gx + col as f64 * (cw + gap);
-                                let ty = gy + row as f64 * (60.0 + gap);
-                                if hit((tx, ty, cw, 60.0), x, y) {
-                                    if *id != current { apply_tab_icon(&a, tab_id, id); }
-                                    close_overlay(&a);
+                                let col = i % 8; let row = i / 8;
+                                let tx = gx + col as f64 * (62.0 + 12.0);
+                                let ty = gy + row as f64 * (62.0 + 12.0);
+                                if hit((tx, ty, 62.0, 62.0), x, y) {
+                                    apply_tab_icon(&a, tab_id, id);
+                                    if let OverlayState::IconPicker { selected, .. } = &mut a.borrow_mut().overlay { *selected = (*id).to_owned(); }
+                                    a.borrow().overlay_canvas.queue_draw();
                                     return glib::Propagation::Stop;
                                 }
                             }

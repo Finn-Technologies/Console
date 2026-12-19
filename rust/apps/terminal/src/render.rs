@@ -27,10 +27,10 @@ pub fn measure(cr: &cairo::Context, font_family: &str, font_px: f64) -> Metrics 
 }
 
 pub fn pad_x(split: bool) -> f64 { if split { 24.0 } else { 30.0 } }
-pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool) -> f64 {
+pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool, compact: bool) -> f64 {
     if alt { if split { 10.0 } else { 14.0 } }
+    else if banner_visible { if compact { 162.0 } else { 244.0 } }
     else if split { 28.0 }
-    else if banner_visible { 250.0 }
     else if vertical { 50.0 }
     else { 28.0 }
 }
@@ -142,7 +142,6 @@ pub const TAB_ICON_CHOICES: &[(&str, &str)] = &[
     ("database", "Database"), ("globe", "Web"), ("folder", "Files"), ("git-branch", "Git"),
     ("package", "Package"), ("settings", "Settings"), ("star", "Star"), ("sparkles", "Sparkles"),
     ("shield", "Shield"), ("cloud", "Cloud"), ("cpu", "System"), ("activity", "Monitor"),
-    ("file-text", "Logs"), ("wrench", "Tools"), ("play", "Run"), ("bookmark", "Notes"),
 ];
 
 pub fn normalize_tab_icon(icon: &str) -> String {
@@ -155,6 +154,7 @@ pub fn normalize_tab_icon(icon: &str) -> String {
 
 pub fn draw_tab_icon(cr: &cairo::Context, icon: &str, x: f64, y: f64, size: f64, color: Rgb, alpha: f64) {
     let id = normalize_tab_icon(icon);
+    if id == "none" { return; }
     draw_icon(cr, &id, x, y, size, color, alpha);
 }
 
@@ -321,10 +321,22 @@ pub fn draw_icon(cr: &cairo::Context, name: &str, x: f64, y: f64, size: f64, col
             cr.move_to(x + size * 0.7, cy); cr.line_to(x + size * 0.7, cy + size * 0.16); let _ = cr.stroke(); cr.new_path();
         }
         "palette" => {
-            cr.arc(cx, cy, size * 0.36, 0.25, 5.4); let _ = cr.stroke(); cr.new_path();
-            cr.arc(cx + size * 0.12, cy - size * 0.18, size * 0.05, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
-            cr.arc(cx - size * 0.18, cy - size * 0.08, size * 0.05, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
-            cr.arc(cx - size * 0.08, cy + size * 0.22, size * 0.05, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+            // painter's palette: open ring with thumb notch and paint dots
+            cr.arc(cx, cy, size * 0.34, 0.35, 5.72);
+            let _ = cr.stroke(); cr.new_path();
+            cr.move_to(cx + size * 0.16, cy + size * 0.29);
+            cr.curve_to(cx + size * 0.05, cy + size * 0.21, cx + size * 0.08, cy + size * 0.09, cx + size * 0.20, cy + size * 0.13);
+            let _ = cr.stroke(); cr.new_path();
+            for (dx, dy) in [(-0.16, -0.12), (0.02, -0.19), (0.17, -0.03), (-0.14, 0.12)] {
+                cr.arc(cx + size * dx, cy + size * dy, size * 0.052, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill(); cr.new_path();
+            }
+        }
+        "trash" => {
+            cr.move_to(x + size * 0.22, y + size * 0.28); cr.line_to(x + size * 0.78, y + size * 0.28); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.4, y + size * 0.2); cr.line_to(x + size * 0.6, y + size * 0.2); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.28, y + size * 0.28); cr.line_to(x + size * 0.32, y + size * 0.8); cr.line_to(x + size * 0.68, y + size * 0.8); cr.line_to(x + size * 0.72, y + size * 0.28); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.42, y + size * 0.42); cr.line_to(x + size * 0.44, y + size * 0.68); cr.move_to(x + size * 0.58, y + size * 0.42); cr.line_to(x + size * 0.56, y + size * 0.68); let _ = cr.stroke(); cr.new_path();
         }
         "panel-left" => {
             rounded_rect_path(cr, x + size * 0.16, y + size * 0.18, size * 0.68, size * 0.64, size * 0.08); let _ = cr.stroke(); cr.new_path();
@@ -518,6 +530,10 @@ pub struct RenderState<'a> {
     pub show_banner: bool,
     pub split: bool,
     pub active_pane: bool,
+    pub suggestions: &'a [String],
+    pub suggestion_sel: usize,
+    pub suggestion_active: bool,
+    pub round_top_right: bool,
 }
 
 pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
@@ -526,10 +542,21 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     let grid = st.grid;
     let m = st.metrics;
 
+    if st.round_top_right {
+        cr.save().ok();
+        let r = 18.0_f64.min(width * 0.5).min(height * 0.5);
+        cr.move_to(0.0, 0.0);
+        cr.line_to(width - r, 0.0);
+        cr.arc(width - r, r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+        cr.line_to(width, height);
+        cr.line_to(0.0, height);
+        cr.close_path();
+        cr.clip();
+    }
     let blurred = st.config.background == "blurred" && st.config.blur_background;
     let alpha = if blurred {
         let base = (1.0 - st.config.transparency / 100.0).clamp(0.18, 1.0);
-        if st.split { base.max(0.95) } else { base }
+        if st.split { 1.0 } else { base }
     } else { 1.0 };
     cr.save().ok();
     cr.set_operator(cairo::Operator::Source);
@@ -582,11 +609,12 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
 
     let alt = grid.alt_screen_active();
     let px = pad_x(st.split);
-    let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical");
+    let compact_banner = st.split || width < 760.0;
+    let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical", compact_banner);
 
-    if st.show_banner && !alt && !st.split && width >= 760.0 {
+    if st.show_banner && !alt {
         if let Some(info) = st.banner {
-            draw_fetch_banner(cr, 30.0, 20.0, chrome, &scheme.palette, info, st.font_family);
+            draw_fetch_banner(cr, px, if compact_banner { 14.0 } else { 18.0 }, width - 2.0 * px, scheme, info, st.font_family, compact_banner);
         }
     }
 
@@ -702,39 +730,157 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
         cr.rectangle(0.0, 0.0, width, height);
         let _ = cr.fill(); cr.new_path();
     }
+    if st.suggestion_active && !st.suggestions.is_empty() {
+        draw_suggestions(cr, st, width, height, px);
+    }
+    if st.round_top_right { cr.restore().ok(); }
 }
 
-pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, chrome: &Chrome, palette: &[Rgb; 8], info: &FetchInfo, mono: &str) {
-    brand_mark(cr, x, y + 6.0, 62.0, chrome, 1.0);
-    text_mono(cr, mono, x + 84.0, y, &format!("{}@{}", info.user, info.host), 13.5, 700, chrome.fetch_header, 1.0, "left");
-    set_rgb(cr, chrome.fetch_rule, 1.0);
-    cr.rectangle(x + 200.0, y + 11.0, 356.0, 1.0);
+fn draw_suggestions(cr: &cairo::Context, st: &RenderState, width: f64, height: f64, px: f64) {
+    let scheme = st.scheme;
+    let chrome = &scheme.chrome;
+    let total = st.suggestions.len();
+    let visible = total.min(5);
+    let sel = st.suggestion_sel.min(total - 1);
+    let start = if sel < visible { 0 } else { (sel + 1 - visible).min(total - visible) };
+    let row_h = 25.0;
+    let header_h = 30.0;
+    let footer_h = 22.0;
+    let w = (width - 2.0 * px).min(440.0).max(240.0);
+    let h = header_h + visible as f64 * row_h + footer_h;
+    let x = px;
+    let y = (height - 14.0 - h).max(10.0);
+    for i in 0..4 {
+        let spread = 2.0 + i as f64 * 2.0;
+        fill_round(cr, x - spread, y - spread * 0.3 + 3.0, w + spread * 2.0, h + spread, 15.0, Rgb::new(0, 0, 0), 0.028 - i as f64 * 0.004);
+    }
+    fill_round(cr, x, y, w, h, 13.0, scheme.panel.mix(scheme.bg, 0.15), 0.975);
+    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 13.0, scheme.accent, 0.34, 1.0);
+    // header
+    draw_icon(cr, "zap", x + 12.0, y + 8.0, 14.0, scheme.accent, 0.95);
+    text_ui_vcenter(cr, x + 31.0, y + 15.0, "Completions", 11.5, 600, chrome.ink, 1.0, "left");
+    text_mono_vcenter(cr, st.font_family, x + w - 12.0, y + 15.0, &format!("{} / {}", sel + 1, total), 10.0, 500, chrome.fetch_scheme, 0.95, "right");
+    // rows
+    for (vi, idx) in (start..start + visible).enumerate() {
+        let item = &st.suggestions[idx];
+        let ry = y + header_h + vi as f64 * row_h;
+        if idx == sel {
+            fill_round(cr, x + 6.0, ry, w - 12.0, row_h - 2.0, 7.0, scheme.accent, 0.16);
+            fill_round(cr, x + 6.0, ry + 3.0, 2.5, row_h - 8.0, 1.2, scheme.accent, 0.95);
+        }
+        let is_dir = item.ends_with('/');
+        let icon = if is_dir { "folder" } else { "terminal" };
+        draw_icon(cr, icon, x + 16.0, ry + 5.5, 13.0, if idx == sel { scheme.accent } else { chrome.dim }, if idx == sel { 1.0 } else { 0.85 });
+        let shown = truncate_mono(cr, st.font_family, item.trim_end(), 11.5, if idx == sel { 600 } else { 400 }, w - 64.0);
+        text_mono_vcenter(cr, st.font_family, x + 36.0, ry + row_h * 0.5 - 1.0, &shown, 11.5, if idx == sel { 600 } else { 400 }, if idx == sel { chrome.ink } else { chrome.fetch_value }, 0.98, "left");
+    }
+    // scrollbar
+    if total > visible {
+        let track_h = visible as f64 * row_h - 8.0;
+        let thumb_h = (track_h * visible as f64 / total as f64).max(16.0);
+        let frac = if total > visible { start as f64 / (total - visible) as f64 } else { 0.0 };
+        fill_round(cr, x + w - 6.0, y + header_h + 4.0, 2.5, track_h, 1.2, chrome.status_track, 0.8);
+        fill_round(cr, x + w - 6.0, y + header_h + 4.0 + frac * (track_h - thumb_h), 2.5, thumb_h, 1.2, scheme.accent, 0.8);
+    }
+    // footer hint
+    text_ui_vcenter(cr, x + 12.0, y + h - 12.0, "Tab / ↑↓ select · Enter apply · Esc close", 9.8, 400, chrome.fetch_scheme, 0.95, "left");
+}
+
+pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, compact: bool) {
+    let chrome = &scheme.chrome;
+    let card_w = if compact { max_width.max(260.0) } else { max_width.min(640.0) };
+    let card_h = if compact { 136.0 } else { 198.0 };
+    // soft layered shadow (no harsh offset blob)
+    for i in 0..4 {
+        let spread = 2.0 + i as f64 * 2.0;
+        let a = 0.030 - i as f64 * 0.005;
+        fill_round(cr, x - spread, y - spread * 0.4 + 3.0, card_w + spread * 2.0, card_h + spread, 18.0, Rgb::new(0, 0, 0), a);
+    }
+    let card_fill = scheme.panel.mix(scheme.bg, 0.28);
+    fill_round(cr, x, y, card_w, card_h, 16.0, card_fill, 0.86);
+    stroke_round(cr, x + 0.5, y + 0.5, card_w - 1.0, card_h - 1.0, 16.0, scheme.line.mix(Rgb::new(255, 255, 255), 0.18), 0.72, 1.0);
+    // top accent hairline
+    {
+        let (r, g, b) = scheme.accent.f();
+        let grad = cairo::LinearGradient::new(x + 18.0, y + 0.5, x + card_w - 18.0, y + 0.5);
+        grad.add_color_stop_rgba(0.0, r, g, b, 0.0);
+        grad.add_color_stop_rgba(0.2, r, g, b, 0.55);
+        grad.add_color_stop_rgba(0.8, r, g, b, 0.55);
+        grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
+        let _ = cr.set_source(&grad);
+        cr.rectangle(x + 18.0, y + 0.5, card_w - 36.0, 1.2);
+        let _ = cr.fill(); cr.new_path();
+    }
+    let pad = if compact { 12.0 } else { 16.0 };
+    let brand = if compact { 32.0 } else { 50.0 };
+    brand_mark(cr, x + pad, y + pad - 1.0, brand, chrome, 1.0);
+    let tx = x + pad + brand + if compact { 10.0 } else { 14.0 };
+    text_mono(cr, mono, tx, y + pad + if compact { 0.0 } else { 1.0 }, &format!("{}@{}", info.user, info.host), if compact { 12.5 } else { 14.0 }, 700, chrome.fetch_header, 1.0, "left");
+    // session badge
+    let badge_text = info.session.clone();
+    let bs = if compact { 10.0 } else { 11.0 };
+    let bw = mono_width(cr, mono, &badge_text, bs, 500) + 22.0;
+    let by = y + pad + if compact { 20.0 } else { 24.0 };
+    fill_round(cr, tx, by, bw, 18.0, 9.0, chrome.fetch_dot, 0.12);
+    stroke_round(cr, tx + 0.5, by + 0.5, bw - 1.0, 17.0, 9.0, chrome.fetch_dot, 0.28, 1.0);
+    let (dr, dg, db) = chrome.fetch_dot.f();
+    cr.set_source_rgba(dr, dg, db, 1.0);
+    cr.arc(tx + 9.0, by + 9.0, 2.4, 0.0, std::f64::consts::TAU);
     let _ = cr.fill(); cr.new_path();
-    let (r, g, b) = chrome.fetch_dot.f();
-    cr.set_source_rgba(r, g, b, 1.0);
-    cr.arc(x + 566.0 + 3.0, y + 8.0 + 3.0, 3.0, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill(); cr.new_path();
-    text_mono(cr, mono, x + 577.0, y, &info.session, 12.0, 400, chrome.fetch_value, 1.0, "left");
-    let rows: [(&str, String); 8] = [
+    text_mono_vcenter(cr, mono, tx + 16.0, by + 9.0, &badge_text, bs, 500, chrome.fetch_value, 0.95, "left");
+    // scheme pill (top-right)
+    let pill = info.scheme.clone();
+    let ps = if compact { 9.5 } else { 10.5 };
+    let pw = mono_width(cr, mono, &pill, ps, 500) + 18.0;
+    let px = x + card_w - pad - pw;
+    fill_round(cr, px, y + pad, pw, 20.0, 7.0, scheme.accent, 0.14);
+    stroke_round(cr, px + 0.5, y + pad + 0.5, pw - 1.0, 19.0, 7.0, scheme.accent, 0.26, 1.0);
+    text_mono_vcenter(cr, mono, px + pw * 0.5, y + pad + 10.0, &pill, ps, 500, chrome.fetch_scheme, 1.0, "center");
+    // rows in two columns
+    let left_rows: [(&str, String); 4] = [
         ("OS", info.os.clone()),
         ("Session", if info.session.contains("wayland") { "finn-comp · Wayland".into() } else { info.session.clone() }),
         ("Shell", info.shell.clone()),
         ("UI Kit", info.ui_kit.clone()),
+    ];
+    let right_rows: [(&str, String); 4] = [
         ("Display", info.display.clone()),
         ("Boot", info.boot.clone()),
         ("Dir", info.dir.clone()),
         ("Host", info.host.clone()),
     ];
-    for (i, (k, v)) in rows.iter().enumerate() {
-        let yy = y + 30.0 + i as f64 * 19.0;
-        text_mono(cr, mono, x + 84.0, yy, k, 12.0, 400, chrome.fetch_key, 1.0, "left");
-        text_mono(cr, mono, x + 160.0, yy, v, 12.0, 400, chrome.fetch_value, 1.0, "left");
+    let row_start = y + pad + if compact { 42.0 } else { 54.0 };
+    let row_h = if compact { 16.0 } else { 17.5 };
+    let gap = if compact { 14.0 } else { 26.0 };
+    let col_w = (card_w - 2.0 * pad - gap) * 0.5;
+    let key_w = if compact { 54.0 } else { 68.0 };
+    let fs = if compact { 10.5 } else { 11.5 };
+    for (col_idx, rows) in [left_rows, right_rows].into_iter().enumerate() {
+        let cx = x + pad + col_idx as f64 * (col_w + gap);
+        for (i, (k, v)) in rows.iter().enumerate() {
+            let yy = row_start + i as f64 * row_h;
+            text_mono(cr, mono, cx, yy, k, fs, 400, chrome.fetch_key, 1.0, "left");
+            let value = truncate_mono(cr, mono, v, fs, 400, (col_w - key_w).max(24.0));
+            text_mono(cr, mono, cx + key_w, yy, &value, fs, 400, chrome.fetch_value, 1.0, "left");
+        }
     }
-    let _ = &info.session;
-    for (i, col) in palette.iter().enumerate() {
-        fill_round(cr, x + 84.0 + i as f64 * 18.0, y + 184.0, 13.0, 4.0, 2.0, *col, 1.0);
+    // footer
+    let fy = y + card_h - if compact { 23.0 } else { 30.0 };
+    set_rgb(cr, chrome.fetch_rule, 0.75);
+    cr.rectangle(x + pad, fy, card_w - 2.0 * pad, 1.0);
+    let _ = cr.fill(); cr.new_path();
+    let mut dx = x + pad;
+    let dash_w = if compact { 13.0 } else { 18.0 };
+    let dash_gap = if compact { 3.0 } else { 5.0 };
+    for col in scheme.palette.iter() {
+        fill_round(cr, dx, fy + if compact { 8.0 } else { 10.0 }, dash_w, 4.0, 2.0, *col, 1.0);
+        dx += dash_w + dash_gap;
     }
-    text_mono(cr, mono, x + 232.0, y + 177.0, &info.scheme, 11.0, 400, chrome.fetch_scheme, 1.0, "left");
+    if !compact {
+        text_mono(cr, mono, dx + 8.0, fy + 6.0, &info.scheme, 10.5, 400, chrome.fetch_scheme, 1.0, "left");
+    }
+    let hint = if compact { "F5" } else { "F5 · Fetch Extended" };
+    text_mono(cr, mono, x + card_w - pad, fy + if compact { 6.0 } else { 7.0 }, hint, if compact { 9.0 } else { 10.0 }, 400, chrome.fetch_scheme, 0.9, "right");
 }
 
 fn is_custom_cell(ch: char) -> bool {

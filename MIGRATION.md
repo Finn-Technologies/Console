@@ -49,8 +49,8 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
 
 ## 3. Verification
 
-- `cargo test -p finn-terminal` → **17 passed**.
-- `cargo build --release -p finn-terminal` → ok (`1.1M` release binary).
+- `cargo test -p finn-terminal` → **19 passed**.
+- `cargo build --release -p finn-terminal` → ok (`~1.2M` release binary).
 - VM checks (Wayland, 1920×1080, FINN runtime): default banner/prompt/status,
   scrollback search for `bash` (`1/1` match highlighted), split screen with
   two PTYs and broadcast hint, Settings modal, Appearance panel (swatches,
@@ -93,3 +93,30 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
   on-demand animation timer (no permanent 16ms wakeups), 125ms hacker frame
   pacing, no redundant status/header redraws.
 - Added config defaults/legacy icon normalization tests (17 tests total).
+
+
+## 6. Follow-up refinement (split, completion, settings, fetch, window)
+
+- Split: fixed duplicate input caused by `split_partner_of` ignoring broadcast
+  state; panes now use solid identical backgrounds; compact Fetch cards show
+  in both panes; active pane follows click/focus.
+- Completion: Tab opens bottom-anchored scrollable suggestions for commands,
+  PATH/history, paths, and `cd` directories resolved from the child shell cwd;
+  arrow/Tab navigation, Enter apply (Ctrl+U + line), Esc close.
+- Tabs: long-press reorder now uses smooth slide animation with subtle lift
+  instead of harsh outline/shadow; vertical rail removes OPEN TABS and uses
+  icon-only controls (except thick New tab) with hover tooltips.
+- Icon picker: redesigned to the 09 preview — frosted dark popover, 8×2 white
+  squircle tiles, blue selected ring, No icon/Close buttons and selected
+  status; supports icon-less tabs.
+- Settings: all rows use shared vertical-centering helper (fixes Show status
+  bar and segment rows); toggles animate knob/track; corners clipped uniformly.
+- Window: top-right corner clipped in vertical mode; unified 18px radius and
+  theme-aware soft shadows; alerts and menus redesigned with layered shadows,
+  left-aligned modal layout, right-aligned actions and adaptive colors.
+- Appearance: removed subtitle, theme-adaptive glass panel, soft shadow,
+  animated toggles, cleaner palette/trash icons.
+- Fetch: theme-derived brand mark per scheme, redesigned glass card with
+  badges/palette/footer; compact split layout; real storage/network/swap/A/Y.
+- Both dev VMs (`finnos-vm`, `finnos-vm2`) updated from latest FinnOS
+  `origin/main` (7741a511) and final standalone terminal installed.

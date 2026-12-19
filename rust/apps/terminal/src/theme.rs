@@ -101,6 +101,21 @@ const BRAND_HACKER: [(Rgb, Rgb); 4] = [
     (Rgb::hex(0x22C55E), Rgb::hex(0x0A3B20)),
 ];
 
+fn scheme_brand(scheme: &Scheme, hacker: bool) -> [(Rgb, Rgb); 4] {
+    if hacker { return BRAND_HACKER; }
+    let white = Rgb::new(255, 255, 255);
+    let black = Rgb::new(0, 0, 0);
+    let pair = |c: Rgb, light: f64, dark: f64| -> (Rgb, Rgb) {
+        (c.mix(white, light), c.mix(black, dark))
+    };
+    [
+        pair(scheme.normal[4].mix(scheme.accent, 0.35), 0.34, 0.26),
+        pair(scheme.normal[2], 0.34, 0.22),
+        pair(scheme.normal[3], 0.30, 0.24),
+        pair(scheme.normal[5], 0.34, 0.26),
+    ]
+}
+
 fn placeholder_chrome() -> Chrome {
     let z = Rgb::new(0, 0, 0);
     Chrome {
@@ -152,7 +167,7 @@ fn light_chrome(scheme: &Scheme, solarized: bool) -> Chrome {
         fetch_value: if solarized { Rgb::hex(0x42545A) } else { Rgb::hex(0xE1E7F0) },
         fetch_scheme: if solarized { Rgb::hex(0x5F7177) } else { Rgb::hex(0x8493A8) },
         fetch_dot: if solarized { Rgb::hex(0x6A7B34) } else { Rgb::hex(0x72BDA0) },
-        brand: BRAND_DEFAULT,
+        brand: scheme_brand(scheme, false),
     }
 }
 
@@ -227,7 +242,7 @@ fn dark_chrome(scheme: &Scheme, hacker: bool) -> Chrome {
         fetch_value: scheme.ink,
         fetch_scheme: scheme.dim,
         fetch_dot: scheme.normal[2],
-        brand: BRAND_DEFAULT,
+        brand: scheme_brand(scheme, false),
     }
 }
 

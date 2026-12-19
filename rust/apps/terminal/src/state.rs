@@ -117,6 +117,9 @@ pub struct AppState {
     pub split_ratio: f64,
     pub drag_tab: Option<TabDrag>,
     pub anim_running: Cell<bool>,
+    pub rail_hover: Option<usize>,
+    pub tab_slide: HashMap<u64, (f64, Instant)>,
+    pub overlay_toggles: HashMap<&'static str, (f64, f64, Instant)>,
     pub controls: gtk::DrawingArea,
     pub last_shortcut: Option<(u32, Instant)>,
     pub settings_window: Option<Rc<crate::settings::SettingsWindow>>,
@@ -143,7 +146,7 @@ impl AppState {
     pub fn active_pane(&self) -> Option<Rc<RefCell<Pane>>> { self.tab_by_id(self.active_id) }
     pub fn is_split(&self) -> bool { self.split_left.is_some() && self.split_right.is_some() }
     pub fn split_partner_of(&self, id: u64) -> Option<u64> {
-        if !self.broadcast && !self.is_split() { return None; }
+        if !self.broadcast || !self.is_split() { return None; }
         match (self.split_left, self.split_right) {
             (Some(l), Some(r)) if l == id => Some(r),
             (Some(l), Some(r)) if r == id => Some(l),

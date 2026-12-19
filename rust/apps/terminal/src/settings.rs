@@ -1,6 +1,6 @@
 //! Separate light Settings window matching the v6 Settings frames.
 
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, os::unix::fs::PermissionsExt, rc::{Rc, Weak}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, os::unix::fs::PermissionsExt, rc::{Rc, Weak}, time::Instant};
 
 use finn_ui::glass::rounded_rect_path;
 use gtk::{cairo, gdk, glib, prelude::*};
@@ -38,6 +38,8 @@ pub struct SettingsWindow {
     provider_modal: Cell<bool>,
     provider_query: RefCell<String>,
     providers: RefCell<Vec<Provider>>,
+    toggle_anim: Rc<RefCell<HashMap<&'static str, (f64, f64, Instant)>>>,
+    anim_running: Rc<Cell<bool>>,
 }
 
 pub fn open_settings(app: &Rc<RefCell<AppState>>) {
@@ -80,6 +82,8 @@ pub fn open_settings(app: &Rc<RefCell<AppState>>) {
         provider_modal: Cell::new(false),
         provider_query: RefCell::new(String::new()),
         providers: RefCell::new(providers),
+        toggle_anim: Rc::new(RefCell::new(HashMap::new())),
+        anim_running: Rc::new(Cell::new(false)),
     });
     app.borrow_mut().settings_window = Some(win.clone());
     setup_window(&win);
@@ -89,6 +93,30 @@ pub fn open_settings(app: &Rc<RefCell<AppState>>) {
 
 impl SettingsWindow {
     pub fn queue_draw(&self) { self.area.queue_draw(); }
+    fn toggle_progress(&self, id: &'static str, on: bool) -> f64 {
+        let map = self.toggle_anim.borrow();
+        if let Some((from, to, started)) = map.get(id).copied() {
+            let t = (started.elapsed().as_secs_f64() / 0.16).clamp(0.0, 1.0);
+            let e = 1.0 - (1.0 - t) * (1.0 - t);
+            from + (to - from) * e
+        } else if on { 1.0 } else { 0.0 }
+    }
+    fn animate_toggle(&self, id: &'static str, from: bool, to: bool) {
+        self.toggle_anim.borrow_mut().insert(id, (if from { 1.0 } else { 0.0 }, if to { 1.0 } else { 0.0 }, Instant::now()));
+        if self.anim_running.replace(true) { return; }
+        let area = self.area.clone();
+        let anim = self.toggle_anim.clone();
+        let running = self.anim_running.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            let now = Instant::now();
+            { anim.borrow_mut().retain(|_, (_, _, start)| now.duration_since(*start).as_secs_f64() < 0.18); }
+            area.queue_draw();
+            if anim.borrow().is_empty() {
+                running.set(false);
+                glib::ControlFlow::Break
+            } else { glib::ControlFlow::Continue }
+        });
+    }
     fn app(&self) -> Option<Rc<RefCell<AppState>>> { self.app.upgrade() }
     fn close(&self) {
         if let Some(a) = self.app() {
@@ -238,8 +266,8 @@ fn setup_window(win: &Rc<SettingsWindow>) {
 fn dark(hex: u32) -> Rgb { Rgb::hex(hex) }
 
 fn card(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
-    fill_round(cr, x, y, w, h, 14.0, dark(0xFFFFFF), 1.0);
-    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 14.0, dark(0x0F141A), 0.06, 1.0);
+    fill_round(cr, x, y, w, h, 12.0, dark(0xFFFFFF), 1.0);
+    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 12.0, dark(0x0F141A), 0.06, 1.0);
 }
 fn divider(cr: &cairo::Context, x: f64, y: f64, w: f64) {
     fill_round(cr, x, y, w, 1.0, 0.0, dark(0x0F141A), 0.05);
@@ -248,12 +276,25 @@ fn label_detail(cr: &cairo::Context, x: f64, y: f64, label: &str, detail: &str) 
     text_ui(cr, x, y, label, 13.5, 500, dark(INK), 1.0, "left");
     text_ui(cr, x, y + 20.0, detail, 11.5, 400, dark(DIM), 1.0, "left");
 }
-fn toggle_light(cr: &cairo::Context, x: f64, y: f64, on: bool) {
-    fill_round(cr, x, y, 38.0, 22.0, 11.0, if on { dark(ACCENT) } else { dark(0xD5DAE3) }, 1.0);
-    let kx = x + if on { 17.0 } else { 3.0 };
+fn row_label(cr: &cairo::Context, x: f64, cy: f64, label: &str, detail: &str) {
+    text_ui_vcenter(cr, x, cy - 8.5, label, 13.5, 500, dark(INK), 1.0, "left");
+    text_ui_vcenter(cr, x, cy + 11.0, detail, 11.5, 400, dark(DIM), 1.0, "left");
+}
+fn toggle_light(cr: &cairo::Context, x: f64, y: f64, progress: f64) {
+    let t = progress.clamp(0.0, 1.0);
+    let track = dark(0xD5DAE3).mix(dark(ACCENT), t);
+    fill_round(cr, x, y, 38.0, 22.0, 11.0, track, 1.0);
+    let kx = x + 3.0 + 14.0 * t;
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.10 * (1.0 - t) + 0.04);
+    cr.arc(kx + 9.0, y + 11.6, 9.0, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill(); cr.new_path();
     cr.set_source_rgb(1.0, 1.0, 1.0);
     cr.arc(kx + 9.0, y + 11.0, 9.0, 0.0, std::f64::consts::TAU);
     let _ = cr.fill(); cr.new_path();
+}
+
+fn draw_toggle(w: &SettingsWindow, cr: &cairo::Context, x: f64, y: f64, id: &'static str, on: bool) {
+    toggle_light(cr, x, y, w.toggle_progress(id, on));
 }
 fn button_light(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, label: &str, primary: bool, enabled: bool) {
     if primary {
@@ -401,34 +442,34 @@ fn scheme_desc(name: &str) -> &'static str {
     }
 }
 
-fn draw_page_appearance(cr: &cairo::Context, _w: &SettingsWindow, s: &AppState) {
+fn draw_page_appearance(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
     let sch = s.current_scheme();
     let c = &sch.chrome;
     let _ = c;
     card(cr, 284.0, 92.0, 808.0, 136.0);
-    label_detail(cr, 304.0, 102.0, "Colour scheme", &format!("{} · {}", sch.name, scheme_desc(&sch.name)));
+    row_label(cr, 304.0, 126.0, "Colour scheme", &format!("{} · {}", sch.name, scheme_desc(&sch.name)));
     for (i, col) in sch.palette.iter().take(8).enumerate() {
         fill_round(cr, 882.0 + i as f64 * 12.0, 119.0, 8.0, 14.0, 3.0, *col, 1.0);
     }
     button_light(cr, 980.0, 111.0, 92.0, 30.0, "Change…", false, true);
-    divider(cr, 304.0, 159.0, 768.0);
-    label_detail(cr, 304.0, 170.0, "Appearance panel", "Font, transparency, blur and effects");
+    divider(cr, 304.0, 160.0, 768.0);
+    row_label(cr, 304.0, 194.0, "Appearance panel", "Font, transparency, blur and effects");
     button_light(cr, 996.0, 179.0, 76.0, 30.0, "Open", false, true);
 
     card(cr, 284.0, 240.0, 808.0, 72.0);
-    label_detail(cr, 304.0, 250.0, "Font size", "10–28 px · Ctrl + scroll");
+    row_label(cr, 304.0, 276.0, "Font size", "10–28 px · Ctrl + scroll");
     fill_round(cr, 960.0, 261.0, 112.0, 30.0, 9.0, dark(0xF4F6FA), 1.0);
     stroke_round(cr, 960.5, 261.5, 111.0, 29.0, 9.0, dark(0x0F141A), 0.08, 1.0);
     draw_icon(cr, "minus", 970.0, 269.5, 13.0, dark(DIM), 0.9);
-    text_mono(cr, "JetBrains Mono", 1016.0, 268.0, &format!("{} px", s.config.font_size), 12.5, 500, dark(INK), 1.0, "center");
+    text_mono_vcenter(cr, "JetBrains Mono", 1016.0, 276.0, &format!("{} px", s.config.font_size), 12.5, 500, dark(INK), 1.0, "center");
     draw_icon(cr, "plus", 1049.0, 269.5, 13.0, dark(DIM), 0.9);
 
     card(cr, 284.0, 324.0, 808.0, 260.0);
-    label_detail(cr, 304.0, 334.0, "Blur background", "Blur the desktop behind the window");
-    toggle_light(cr, 1034.0, 341.0, s.config.blur_background);
+    row_label(cr, 304.0, 352.0, "Blur background", "Blur the desktop behind the window");
+    draw_toggle(w, cr, 1034.0, 341.0, "blur", s.config.blur_background);
     divider(cr, 304.0, 379.0, 768.0);
-    label_detail(cr, 304.0, 390.0, "Transparency", "0 % = opaque, 100 % = wallpaper only.");
-    text_mono(cr, "JetBrains Mono", 858.0, 425.0, &format!("{:.0}%", s.config.transparency), 12.0, 400, dark(DIM), 1.0, "left");
+    row_label(cr, 304.0, 400.0, "Transparency", "0 % = opaque, 100 % = wallpaper only.");
+    text_mono_vcenter(cr, "JetBrains Mono", 858.0, 400.0, &format!("{:.0}%", s.config.transparency), 12.0, 400, dark(DIM), 1.0, "left");
     fill_round(cr, 304.0, 434.0, 540.0, 8.0, 4.0, dark(0xDDE2EA), 1.0);
     let fw = 540.0 * (s.config.transparency / 100.0).clamp(0.0, 1.0);
     if fw > 0.0 { fill_round(cr, 304.0, 434.0, fw, 8.0, 4.0, dark(ACCENT), 1.0); }
@@ -437,30 +478,31 @@ fn draw_page_appearance(cr: &cairo::Context, _w: &SettingsWindow, s: &AppState) 
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.13); cr.set_line_width(1.0);
     cr.arc(304.0 + fw, 438.0, 9.0, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
     divider(cr, 304.0, 471.0, 768.0);
-    label_detail(cr, 304.0, 482.0, "Cursor blink", "Blink the block cursor in the terminal");
-    toggle_light(cr, 1034.0, 489.0, s.config.cursor_blink);
+    row_label(cr, 304.0, 499.0, "Cursor blink", "Blink the block cursor in the terminal");
+    draw_toggle(w, cr, 1034.0, 488.0, "cursor_blink", s.config.cursor_blink);
     divider(cr, 304.0, 527.0, 768.0);
-    label_detail(cr, 304.0, 538.0, "Copy on select", "Copy the selection to the clipboard at once");
-    toggle_light(cr, 1034.0, 545.0, s.config.copy_on_select);
+    row_label(cr, 304.0, 555.0, "Copy on select", "Copy the selection to the clipboard at once");
+    draw_toggle(w, cr, 1034.0, 544.0, "copy_on_select", s.config.copy_on_select);
 
     card(cr, 284.0, 596.0, 808.0, 76.0);
-    label_detail(cr, 304.0, 608.0, "Terminal background", "Solid black for maximum contrast, or a soft blurred desktop tint behind the text.");
+    row_label(cr, 304.0, 634.0, "Terminal background", "Solid black for maximum contrast, or a soft blurred desktop tint behind the text.");
     segmented_light(cr, 918.0, 619.0, 154.0, 30.0, &["Black", "Blurred"], if s.config.background == "blurred" { 1 } else { 0 });
     footnote(cr, 686.0, "Changes apply live to every open tab and split pane.");
 }
 
-fn draw_page_tabs(cr: &cairo::Context, _w: &SettingsWindow, s: &AppState) {
+fn draw_page_tabs(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
     card(cr, 284.0, 92.0, 808.0, 136.0);
-    label_detail(cr, 304.0, 102.0, "Vertical tab rail", "Tabs as a list on the left instead of the top");
-    toggle_light(cr, 1034.0, 115.0, s.config.tab_position == "vertical");
-    divider(cr, 304.0, 159.0, 768.0);
-    label_detail(cr, 304.0, 170.0, "Show icons in tabs", "Symbol left of the tab title");
-    toggle_light(cr, 1034.0, 183.0, s.config.tab_show_icons);
+    row_label(cr, 304.0, 126.0, "Vertical tab rail", "Tabs as a list on the left instead of the top");
+    draw_toggle(w, cr, 1034.0, 115.0, "tab_vertical", s.config.tab_position == "vertical");
+    divider(cr, 304.0, 160.0, 768.0);
+    row_label(cr, 304.0, 194.0, "Show icons in tabs", "Symbol left of the tab title");
+    draw_toggle(w, cr, 1034.0, 183.0, "tab_icons", s.config.tab_show_icons);
     card(cr, 284.0, 240.0, 808.0, 84.0);
-    label_detail(cr, 304.0, 250.0, "Symbol for the active tab", "Also with Ctrl+Shift+E or right-click on a tab");
+    row_label(cr, 304.0, 282.0, "Symbol for the active tab", "Also with Ctrl+Shift+E or right-click on a tab");
     let icon = crate::render::normalize_tab_icon(&s.tab_icon(s.active_id));
-    fill_round(cr, 894.0, 260.0, 34.0, 34.0, 10.0, dark(0xF4F6FA), 1.0);
-    draw_tab_icon(cr, &icon, 903.0, 269.0, 16.0, dark(INK), 0.95);
+    fill_round(cr, 894.0, 265.0, 34.0, 34.0, 10.0, dark(0xF4F6FA), 1.0);
+    if icon != "none" { draw_tab_icon(cr, &icon, 903.0, 274.0, 16.0, dark(INK), 0.95); }
+    else { text_ui_vcenter(cr, 911.0, 282.0, "—", 13.0, 500, dark(MUTE), 1.0, "center"); }
     button_light(cr, 980.0, 267.0, 92.0, 30.0, "Choose", false, true);
     fill_round(cr, 284.0, 336.0, 808.0, 96.0, 14.0, dark(0xF0F7FF), 1.0);
     stroke_round(cr, 284.5, 336.5, 807.0, 95.0, 14.0, dark(ACCENT), 0.12, 1.0);
@@ -470,8 +512,7 @@ fn draw_page_tabs(cr: &cairo::Context, _w: &SettingsWindow, s: &AppState) {
     let lines = wrap_help(cr, body1, 12.0, 400, 740.0);
     for (i, l) in lines.iter().enumerate() { text_ui(cr, 334.0, 376.0 + i as f64 * 16.0, l, 12.0, 400, dark(0x3C5675), 1.0, "left"); }
     card(cr, 284.0, 448.0, 808.0, 196.0);
-    text_ui(cr, 304.0, 464.0, "Saved session", 13.5, 500, dark(INK), 1.0, "left");
-    text_ui(cr, 304.0, 485.0, "Restores on next launch · saved session", 11.5, 400, dark(DIM), 1.0, "left");
+    row_label(cr, 304.0, 478.0, "Saved session", "Restores on next launch · saved session");
     button_light(cr, 1000.0, 464.0, 72.0, 28.0, "Clear", false, true);
     let tabs: Vec<_> = s.tabs.clone();
     for (i, tab) in tabs.iter().take(3).enumerate() {
@@ -487,11 +528,10 @@ fn draw_page_tabs(cr: &cairo::Context, _w: &SettingsWindow, s: &AppState) {
 }
 
 fn draw_page_status(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
-    let _ = w;
     card(cr, 284.0, 92.0, 808.0, 72.0);
-    label_detail(cr, 304.0, 102.0, "Show status bar", "Switch the whole bottom bar on or off");
-    toggle_light(cr, 1034.0, 117.0, s.config.show_status_bar);
-    text_ui(cr, 284.0, 174.0, "SEGMENTS", 10.5, 600, dark(0x6B7280), 1.0, "left");
+    row_label(cr, 304.0, 128.0, "Show status bar", "Switch the whole bottom bar on or off");
+    draw_toggle(w, cr, 1034.0, 117.0, "show_status", s.config.show_status_bar);
+    text_ui_vcenter(cr, 284.0, 178.0, "SEGMENTS", 10.5, 600, dark(0x6B7280), 1.0, "left");
     card(cr, 284.0, 200.0, 808.0, 392.0);
     let rows = [
         ("CPU", "Load bar and percentage · click opens top", s.config.status_cpu),
@@ -502,11 +542,13 @@ fn draw_page_status(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
         ("System load", "Load average for the last minute", s.config.status_load),
         ("Command status", "Duration and exit code · green on 0, red on error", s.config.status_cmd),
     ];
+    let ids: [&'static str; 7] = ["status_cpu", "status_ram", "status_disk", "status_gpu", "status_clock", "status_load", "status_cmd"];
     for (i, (label, detail, on)) in rows.iter().enumerate() {
         let y = 200.0 + i as f64 * 56.0;
-        label_detail(cr, 304.0, y + 10.0, label, detail);
-        if i > 0 { divider(cr, 304.0, y + 2.0, 768.0); }
-        toggle_light(cr, 1034.0, y + 17.0, *on);
+        let cy = y + 28.0;
+        if i > 0 { divider(cr, 304.0, y, 768.0); }
+        row_label(cr, 304.0, cy, label, detail);
+        draw_toggle(w, cr, 1034.0, cy - 11.0, ids[i], *on);
     }
     footnote(cr, 616.0, "Segments that no longer fit hide themselves in the order CPU, RAM, Disk, GPU. The fetch banner redraws after every change.");
 }
@@ -604,19 +646,17 @@ fn draw_page_api(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
 }
 
 fn draw_page_fetch(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
-    let _ = w;
     card(cr, 284.0, 92.0, 808.0, 136.0);
-    label_detail(cr, 304.0, 102.0, "Banner on open", "System info above the first prompt");
-    toggle_light(cr, 1034.0, 115.0, s.config.fetch_banner);
-    divider(cr, 304.0, 159.0, 768.0);
-    label_detail(cr, 304.0, 170.0, "Refresh fetch", "Redraw the banner in the current width (F5)");
+    row_label(cr, 304.0, 126.0, "Banner on open", "System info above the first prompt");
+    draw_toggle(w, cr, 1034.0, 115.0, "fetch_banner", s.config.fetch_banner);
+    divider(cr, 304.0, 160.0, 768.0);
+    row_label(cr, 304.0, 194.0, "Refresh fetch", "Redraw the banner in the current width (Ctrl+Shift+R)");
     button_light(cr, 986.0, 179.0, 86.0, 30.0, "Reload", false, true);
     card(cr, 284.0, 240.0, 808.0, 72.0);
-    label_detail(cr, 304.0, 250.0, "Fetch Extended", "System, drivers, storage, network and services");
+    row_label(cr, 304.0, 276.0, "Fetch Extended", "System, drivers, storage, network and services");
     button_light(cr, 996.0, 261.0, 76.0, 30.0, "Open", false, true);
     card(cr, 284.0, 324.0, 808.0, 140.0);
-    text_ui(cr, 304.0, 344.0, "Fetch rain", 13.5, 500, dark(INK), 1.0, "left");
-    text_ui(cr, 304.0, 364.0, "Matrix rain behind the fetch banner · Hacker scheme only", 11.5, 400, dark(DIM), 1.0, "left");
+    row_label(cr, 304.0, 360.0, "Fetch rain", "Matrix rain behind the fetch banner · Hacker scheme only");
     segmented_light(cr, 832.0, 344.0, 240.0, 32.0, &["Off", "Subtle", "Strong"], s.config.fetch_rain.clamp(0, 2) as usize);
     divider(cr, 304.0, 396.0, 768.0);
     text_ui(cr, 304.0, 412.0, "Applies only while the Hacker colour scheme is active. Off · Subtle · Strong.", 11.5, 400, dark(DIM), 1.0, "left");
@@ -647,28 +687,28 @@ fn draw_page_fetch(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
 }
 
 fn draw_page_behaviour(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
-    let _ = w;
     card(cr, 284.0, 92.0, 808.0, 224.0);
     let rows = [
-        ("Cursor blink", "Blink the block cursor in the terminal", s.config.cursor_blink),
-        ("Copy on select", "Copy the selection to the clipboard at once", s.config.copy_on_select),
-        ("Smart predictions", "Suggestion from history · Tab accepts", s.config.smart_predictions),
-        ("Warning for multi-line paste", "Ask before pasting more than one line", s.config.paste_guard),
+        ("Cursor blink", "Blink the block cursor in the terminal", s.config.cursor_blink, "beh_cursor"),
+        ("Copy on select", "Copy the selection to the clipboard at once", s.config.copy_on_select, "beh_copy"),
+        ("Smart predictions", "Completion list for commands and paths · Tab opens", s.config.smart_predictions, "beh_smart"),
+        ("Warning for multi-line paste", "Ask before pasting more than one line", s.config.paste_guard, "beh_paste"),
     ];
-    for (i, (label, detail, on)) in rows.iter().enumerate() {
+    for (i, (label, detail, on, id)) in rows.iter().enumerate() {
         let y = 92.0 + i as f64 * 56.0;
-        label_detail(cr, 304.0, y + 10.0, label, detail);
-        if i > 0 { divider(cr, 304.0, y + 2.0, 768.0); }
-        toggle_light(cr, 1034.0, y + 17.0, *on);
+        let cy = y + 28.0;
+        if i > 0 { divider(cr, 304.0, y, 768.0); }
+        row_label(cr, 304.0, cy, label, detail);
+        draw_toggle(w, cr, 1034.0, cy - 11.0, id, *on);
     }
     card(cr, 284.0, 328.0, 808.0, 72.0);
-    label_detail(cr, 304.0, 338.0, "Scrollback lines", "History kept per tab · 1,000 to 50,000");
+    row_label(cr, 304.0, 364.0, "Scrollback lines", "History kept per tab · 1,000 to 50,000");
     let steps = [1000, 5000, 10000, 50000];
     let active = steps.iter().position(|v| *v >= s.config.scrollback_limit).unwrap_or(1);
     segmented_light(cr, 752.0, 348.0, 320.0, 32.0, &["1,000", "5,000", "10,000", "50,000"], active);
     card(cr, 284.0, 412.0, 808.0, 72.0);
-    label_detail(cr, 304.0, 422.0, "Type into both panes", "Broadcast in split view · Ctrl+Shift+B");
-    toggle_light(cr, 1034.0, 437.0, s.broadcast);
+    row_label(cr, 304.0, 448.0, "Type into both panes", "Broadcast in split view · Ctrl+Shift+B");
+    draw_toggle(w, cr, 1034.0, 437.0, "beh_broadcast", s.broadcast);
     footnote(cr, 686.0, "Own suggestions live in ~/.config/finn/terminal-suggestions — one command per line.");
 }
 
@@ -810,8 +850,10 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
                 win.present();
             } else if hit(960.0, 261.0, 112.0, 30.0) {
                 crate::ui::zoom_font(&a, if x < 1016.0 { -1 } else { 1 });
-            } else if hit(1034.0, 341.0, 38.0, 22.0) {
-                { let mut s = a.borrow_mut(); s.config.blur_background = !s.config.blur_background; }
+            } else if hit(1034.0, 340.0, 38.0, 24.0) {
+                let before = a.borrow().config.blur_background;
+                { let mut s = a.borrow_mut(); s.config.blur_background = !before; }
+                w.animate_toggle("blur", before, !before);
                 persist(&a);
                 a.borrow().queue_draw_all();
             } else if y >= 426.0 && y <= 452.0 && x >= 292.0 && x <= 856.0 {
@@ -819,12 +861,16 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
                 { let mut s = a.borrow_mut(); s.config.transparency = (frac * 100.0).round(); }
                 persist(&a);
                 a.borrow().queue_draw_all();
-            } else if hit(1034.0, 489.0, 38.0, 22.0) {
-                { let mut s = a.borrow_mut(); s.config.cursor_blink = !s.config.cursor_blink; }
+            } else if hit(1034.0, 487.0, 38.0, 24.0) {
+                let before = a.borrow().config.cursor_blink;
+                { let mut s = a.borrow_mut(); s.config.cursor_blink = !before; }
+                w.animate_toggle("cursor_blink", before, !before);
                 persist(&a);
                 a.borrow().queue_draw_all();
-            } else if hit(1034.0, 545.0, 38.0, 22.0) {
-                { let mut s = a.borrow_mut(); s.config.copy_on_select = !s.config.copy_on_select; }
+            } else if hit(1034.0, 543.0, 38.0, 24.0) {
+                let before = a.borrow().config.copy_on_select;
+                { let mut s = a.borrow_mut(); s.config.copy_on_select = !before; }
+                w.animate_toggle("copy_on_select", before, !before);
                 persist(&a);
             } else if hit(918.0, 619.0, 154.0, 30.0) {
                 let val = if x < 918.0 + 77.0 { "black" } else { "blurred" };
@@ -834,12 +880,16 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
             }
         }
         1 => {
-            if hit(1034.0, 115.0, 38.0, 22.0) {
-                { let mut s = a.borrow_mut(); s.config.tab_position = if s.config.tab_position == "vertical" { "horizontal".into() } else { "vertical".into() }; }
+            if hit(1034.0, 114.0, 38.0, 24.0) {
+                let before = a.borrow().config.tab_position == "vertical";
+                { let mut s = a.borrow_mut(); s.config.tab_position = if before { "horizontal".into() } else { "vertical".into() }; }
+                w.animate_toggle("tab_vertical", before, !before);
                 persist(&a);
                 crate::ui::apply_layout(&a, true);
-            } else if hit(1034.0, 183.0, 38.0, 22.0) {
-                { let mut s = a.borrow_mut(); s.config.tab_show_icons = !s.config.tab_show_icons; }
+            } else if hit(1034.0, 182.0, 38.0, 24.0) {
+                let before = a.borrow().config.tab_show_icons;
+                { let mut s = a.borrow_mut(); s.config.tab_show_icons = !before; }
+                w.animate_toggle("tab_icons", before, !before);
                 persist(&a);
                 crate::ui::refresh_tabs(&a);
                 a.borrow().queue_draw_all();
@@ -855,25 +905,33 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
             }
         }
         2 => {
-            if hit(1034.0, 117.0, 38.0, 22.0) {
-                { let mut s = a.borrow_mut(); s.config.show_status_bar = !s.config.show_status_bar; }
+            if hit(1034.0, 116.0, 38.0, 24.0) {
+                let before = a.borrow().config.show_status_bar;
+                { let mut s = a.borrow_mut(); s.config.show_status_bar = !before; }
+                w.animate_toggle("show_status", before, !before);
                 persist(&a);
                 crate::ui::apply_layout(&a, true);
             } else if x >= 1034.0 && x <= 1072.0 && y >= 200.0 && y <= 592.0 {
                 let row = ((y - 200.0) / 56.0).floor() as usize;
-                if row < 7 && y - (200.0 + row as f64 * 56.0) >= 8.0 && y - (200.0 + row as f64 * 56.0) <= 48.0 {
+                if row < 7 && y - (200.0 + row as f64 * 56.0) >= 6.0 && y - (200.0 + row as f64 * 56.0) <= 50.0 {
+                    let ids: [&'static str; 7] = ["status_cpu", "status_ram", "status_disk", "status_gpu", "status_clock", "status_load", "status_cmd"];
+                    let before = {
+                        let s = a.borrow();
+                        match row { 0 => s.config.status_cpu, 1 => s.config.status_ram, 2 => s.config.status_disk, 3 => s.config.status_gpu, 4 => s.config.status_clock, 5 => s.config.status_load, _ => s.config.status_cmd }
+                    };
                     {
                         let mut s = a.borrow_mut();
                         match row {
-                            0 => s.config.status_cpu = !s.config.status_cpu,
-                            1 => s.config.status_ram = !s.config.status_ram,
-                            2 => s.config.status_disk = !s.config.status_disk,
-                            3 => s.config.status_gpu = !s.config.status_gpu,
-                            4 => s.config.status_clock = !s.config.status_clock,
-                            5 => s.config.status_load = !s.config.status_load,
-                            _ => s.config.status_cmd = !s.config.status_cmd,
+                            0 => s.config.status_cpu = !before,
+                            1 => s.config.status_ram = !before,
+                            2 => s.config.status_disk = !before,
+                            3 => s.config.status_gpu = !before,
+                            4 => s.config.status_clock = !before,
+                            5 => s.config.status_load = !before,
+                            _ => s.config.status_cmd = !before,
                         }
                     }
+                    w.animate_toggle(ids[row], before, !before);
                     persist(&a);
                     crate::ui::update_status(&a);
                     a.borrow().queue_draw_all();
@@ -915,8 +973,10 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
             }
         }
         4 => {
-            if hit(1034.0, 115.0, 38.0, 22.0) {
-                { let mut s = a.borrow_mut(); s.config.fetch_banner = !s.config.fetch_banner; }
+            if hit(1034.0, 114.0, 38.0, 24.0) {
+                let before = a.borrow().config.fetch_banner;
+                { let mut s = a.borrow_mut(); s.config.fetch_banner = !before; }
+                w.animate_toggle("fetch_banner", before, !before);
                 persist(&a);
                 crate::ui::refresh_fetch(&a);
             } else if hit(986.0, 179.0, 86.0, 30.0) {
@@ -938,15 +998,21 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
             if x >= 1034.0 && x <= 1072.0 && y >= 108.0 && y <= 292.0 {
                 let row = ((y - 109.0) / 56.0).floor() as usize;
                 if row < 4 {
+                    let ids: [&'static str; 4] = ["beh_cursor", "beh_copy", "beh_smart", "beh_paste"];
+                    let before = {
+                        let s = a.borrow();
+                        match row { 0 => s.config.cursor_blink, 1 => s.config.copy_on_select, 2 => s.config.smart_predictions, _ => s.config.paste_guard }
+                    };
                     {
                         let mut s = a.borrow_mut();
                         match row {
-                            0 => s.config.cursor_blink = !s.config.cursor_blink,
-                            1 => s.config.copy_on_select = !s.config.copy_on_select,
-                            2 => s.config.smart_predictions = !s.config.smart_predictions,
-                            _ => s.config.paste_guard = !s.config.paste_guard,
+                            0 => s.config.cursor_blink = !before,
+                            1 => s.config.copy_on_select = !before,
+                            2 => s.config.smart_predictions = !before,
+                            _ => s.config.paste_guard = !before,
                         }
                     }
+                    w.animate_toggle(ids[row], before, !before);
                     persist(&a);
                     a.borrow().queue_draw_all();
                 }
@@ -960,9 +1026,10 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
                     let mut p = t.borrow_mut();
                     p.grid.borrow_mut().set_scrollback_limit(steps[idx] as usize);
                 }
-            } else if hit(1034.0, 437.0, 38.0, 22.0) {
-                let on = { let mut s = a.borrow_mut(); s.broadcast = !s.broadcast; s.config.broadcast = s.broadcast; s.broadcast };
-                let _ = on;
+            } else if hit(1034.0, 436.0, 38.0, 24.0) {
+                let before = a.borrow().broadcast;
+                { let mut s = a.borrow_mut(); s.broadcast = !before; s.config.broadcast = s.broadcast; }
+                w.animate_toggle("beh_broadcast", before, !before);
                 persist(&a);
                 crate::ui::update_status(&a);
             }

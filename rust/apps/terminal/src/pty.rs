@@ -95,6 +95,10 @@ impl PtySession {
         })
     }
 
+    pub fn cwd(&self) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{}/cwd", self.child_pid)).ok()
+    }
+
     pub fn read_available(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let n = unsafe { libc::read(self.master_fd, buf.as_mut_ptr() as *mut _, buf.len()) };
         if n > 0 {
