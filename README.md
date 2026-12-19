@@ -88,6 +88,18 @@ cargo build --release -p finn-terminal
 
 The binary is `target/release/finn-terminal`.
 
+## Install on FinnOS
+
+```sh
+cargo build --release -p finn-terminal
+sudo install -m 0755 target/release/finn-terminal /usr/local/bin/finn-terminal
+```
+
+The launcher registry (`assets/apps.registry`) and Files' "Open in Terminal"
+already call `/usr/local/bin/finn-terminal`, so replacing the binary switches
+the system terminal without further wiring. Keep the previous build as a
+backup if you want an easy rollback.
+
 ## CLI compatibility
 
 The binary accepts the same launch flags as the Qt terminal, so the Files app
