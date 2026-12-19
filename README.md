@@ -63,6 +63,13 @@ FinnOS Qt terminal.
   transparency slider, cursor blink, copy-on-select.
 - **Hacker effects** (`Ctrl+Shift+H`): matrix side rain, scanlines, vignette
   and phosphor glow, active with the Hacker scheme.
+- **Background**: one slider from 0% (solid, dark) to 100% (wallpaper only),
+  default 25%. Blur/transparency advanced keys remain editable in the config.
+- **Config file**: `~/.config/finn/finn-terminal.conf` is written as a fully
+  commented template covering every appearance, background, font, tab, status,
+  fetch, Hacker-effect and behaviour option. Comments and unknown keys are
+  preserved on save; the terminal hot-reloads on change, and `finn-mcp` exposes
+  `terminal_config_read` / `terminal_config_update` tools for agents.
 - **Settings** (`Ctrl+,`): 800×500 system-style window matching the FinnOS
   Settings app — 250px sidebar with search pill and circular icon badges,
   grouped rows, adaptive light/dark palette and a window controls pill.
@@ -71,7 +78,9 @@ FinnOS Qt terminal.
   `finn-terminal.conf` in nano in a new tab.
 - **Fonts**: bundled licensed monospace fonts — JetBrains Mono (OFL 1.1),
   Share Tech Mono (OFL 1.1), Hack (MIT) — plus installed DejaVu/Adwaita/Noto
-  mono families. Hacker scheme switches to Share Tech Mono automatically.
+  mono families. Font names render in their own typeface; Hacker switches to
+  Share Tech Mono automatically. Font size is changed only in Settings →
+  Appearance (no header/overflow controls).
 - **FinnOS theme**: dark chrome by default; Solarized Light remains selectable.
 - **Fetch scaling / rain**: the Fetch card scales with the font size, and
   "Fetch rain" animates inside the card in Hacker mode (Off/Subtle/Strong).

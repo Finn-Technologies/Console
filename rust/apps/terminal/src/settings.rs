@@ -133,6 +133,8 @@ pub struct SettingsWindow {
 
 pub fn open_settings(app: &Rc<RefCell<AppState>>) {
     if let Some(w) = app.borrow().settings_window.clone() {
+        w.window.show_all();
+        w.window.deiconify();
         w.window.present();
         return;
     }
@@ -556,7 +558,7 @@ fn draw_page_appearance(cr: &cairo::Context, w: &SettingsWindow, s: &AppState, p
     // Row 2: Font
     let cy = row_center(y1, 2);
     label(cr, SX + 12.0, cy, "Font", p);
-    text_ui_vcenter(cr, RX - 12.0 - 86.0 - 10.0, cy, &s.font_family, 12.0, 500, p.dim, 0.95, "right");
+    text_mono_vcenter(cr, &s.font_family, RX - 12.0 - 86.0 - 10.0, cy, &s.font_family, 12.5, 500, p.dim, 0.95, "right");
     draw_button(cr, RX - 12.0 - 86.0, cy - 13.0, 86.0, 26.0, "Choose…", false, true, p);
     // Row 3: Font size
     let cy = row_center(y1, 3);
@@ -568,30 +570,24 @@ fn draw_page_appearance(cr: &cairo::Context, w: &SettingsWindow, s: &AppState, p
     text_mono_vcenter(cr, &mono, sx + 50.0, cy, &format!("{} px", s.config.font_size), 11.5, 500, p.ink, 0.95, "center");
     draw_icon(cr, "plus", sx + 79.0, cy - 6.5, 13.0, p.ink, 0.85);
 
-    // Group 2: window
+    // Group 2: background + cursor + copy
     let y2 = TOP + h1 + GAP;
-    let h2 = 5.0 * ROW_H;
+    let h2 = 3.0 * ROW_H;
     group(cr, SX, y2, SW, h2, p);
-    for i in 1..5 { row_sep(cr, SX, y2 + i as f64 * ROW_H, SW, p); }
+    for i in 1..3 { row_sep(cr, SX, y2 + i as f64 * ROW_H, SW, p); }
     let cy = row_center(y2, 0);
     label(cr, SX + 12.0, cy, "Background", p);
-    draw_segmented(cr, RX - 12.0 - 140.0, cy - 13.0, 140.0, 26.0, &["Black", "Blurred"], if s.config.background == "blurred" { 1 } else { 0 }, p);
-    let cy = row_center(y2, 1);
-    label(cr, SX + 12.0, cy, "Blur background", p);
-    draw_toggle_at(cr, w, "blur", y2, 1, s.config.blur_background, p);
-    let cy = row_center(y2, 2);
-    label(cr, SX + 12.0, cy, "Transparency", p);
     let pct = format!("{:.0}%", s.config.transparency);
     text_mono_vcenter(cr, &mono, RX - 12.0, cy, &pct, 11.5, 400, p.dim, 0.95, "right");
     let slider_x = SX + 140.0;
     let slider_w = (RX - 12.0 - 48.0 - slider_x).max(80.0);
     draw_slider(cr, slider_x, cy, slider_w, s.config.transparency / 100.0, p);
-    let cy = row_center(y2, 3);
+    let cy = row_center(y2, 1);
     label(cr, SX + 12.0, cy, "Cursor blink", p);
-    draw_toggle_at(cr, w, "cursor_blink", y2, 3, s.config.cursor_blink, p);
-    let cy = row_center(y2, 4);
+    draw_toggle_at(cr, w, "cursor_blink", y2, 1, s.config.cursor_blink, p);
+    let cy = row_center(y2, 2);
     label(cr, SX + 12.0, cy, "Copy on select", p);
-    draw_toggle_at(cr, w, "copy_on_select", y2, 4, s.config.copy_on_select, p);
+    draw_toggle_at(cr, w, "copy_on_select", y2, 2, s.config.copy_on_select, p);
 
     // Group 3: config file shortcut
     let y3 = y2 + h2 + GAP;
@@ -614,7 +610,8 @@ fn draw_page_tabs(cr: &cairo::Context, w: &SettingsWindow, s: &AppState, p: &Pal
     draw_toggle_at(cr, w, "tab_icons", y1, 1, s.config.tab_show_icons, p);
     let cy = row_center(y1, 2);
     label(cr, SX + 12.0, cy, "Tab icon", p);
-    draw_tab_icon(cr, &render_icon(&s.config.tab_icon), RX - 12.0 - 86.0 - 22.0, cy - 9.0, 18.0, p.dim, 0.95);
+    let tab_icon = s.tab_icon(s.active_id);
+    draw_tab_icon(cr, &render_icon(&tab_icon), RX - 12.0 - 86.0 - 22.0, cy - 9.0, 18.0, p.dim, 0.95);
     draw_button(cr, RX - 12.0 - 86.0, cy - 13.0, 86.0, 26.0, "Choose…", false, true, p);
 
     let y2 = y1 + h1 + GAP;
@@ -790,14 +787,13 @@ fn draw_page_behaviour(cr: &cairo::Context, w: &SettingsWindow, s: &AppState, p:
     draw_toggle_at(cr, w, "beh_broadcast", y2, 1, s.broadcast, p);
 }
 
-const SHORTCUTS: [(&str, &str); 9] = [
+const SHORTCUTS: [(&str, &str); 8] = [
     ("New tab", "Ctrl+Shift+T"),
     ("Close tab", "Ctrl+Shift+W"),
     ("Split screen", "Ctrl+Shift+D"),
     ("Broadcast input", "Ctrl+Shift+B"),
     ("Search", "Ctrl+Shift+F"),
     ("Appearance", "Ctrl+Shift+A"),
-    ("Font size", "Ctrl+±"),
     ("Fetch extended", "F5"),
     ("Settings", "Ctrl+,"),
 ];
@@ -885,7 +881,7 @@ fn draw_font_modal(cr: &cairo::Context, w: &SettingsWindow, width: f64, height: 
         let selected = name == &current;
         if i == hover && !selected { fill_round(cr, mx + 10.0, ry + 1.0, mw - 20.0, 34.0, 7.0, p.hover, if p.dark { 0.08 } else { 0.05 }); }
         if selected { fill_round(cr, mx + 10.0, ry + 1.0, mw - 20.0, 34.0, 7.0, p.accent, 0.13); }
-        text_ui_vcenter(cr, mx + 22.0, ry + 18.0, name, 13.0, if selected { 600 } else { 500 }, p.ink, 1.0, "left");
+        text_mono_vcenter(cr, name, mx + 22.0, ry + 18.0, name, 13.5, if selected { 600 } else { 500 }, p.ink, 1.0, "left");
         text_ui_vcenter(cr, mx + mw - 22.0, ry + 18.0, license, 11.0, 400, p.dim, 0.8, "right");
     }
 }
@@ -1021,11 +1017,11 @@ fn open_folder(path: &std::path::Path) {
 }
 
 fn open_config_in_editor(w: &SettingsWindow, a: &Rc<RefCell<AppState>>) {
-    if let Some(sw) = a.borrow().settings_window.clone() { sw.window.hide(); }
+    w.close();
     a.borrow().window.present();
     let path = config::terminal_conf_path();
     crate::ui::open_config_in_tab(a, &path);
-    crate::ui::notify(a, "Opened config file", "nano · finn-terminal.conf", "file-text");
+    crate::ui::notify(a, "Opened config file", "nano · finn-terminal.conf", "type");
 }
 
 fn hit(x: f64, y: f64, rx: f64, ry: f64, rw: f64, rh: f64) -> bool {
@@ -1058,40 +1054,27 @@ fn handle_page_click(w: &SettingsWindow, x: f64, y: f64) {
             } else {
                 let y2 = TOP + 4.0 * ROW_H + GAP;
                 let cy = row_center(y2, 0);
-                if hit(x, y, RX - 12.0 - 140.0, cy - 14.0, 140.0, 28.0) {
-                    let val = if x < RX - 12.0 - 70.0 { "black" } else { "blurred" };
-                    { let mut s = a.borrow_mut(); s.config.background = val.into(); }
+                let slider_x = SX + 140.0;
+                let slider_w = (RX - 12.0 - 48.0 - slider_x).max(80.0);
+                if hit(x, y, slider_x, cy - 14.0, slider_w, 28.0) {
+                    let frac = ((x - slider_x) / slider_w).clamp(0.0, 1.0);
+                    { let mut s = a.borrow_mut(); s.config.background = "blurred".into(); s.config.blur_background = true; s.config.transparency = (frac * 100.0).round(); }
                     persist(&a);
                     a.borrow().queue_draw_all();
-                } else if hit(x, y, TX - 5.0, cy - 14.0, 40.0, 28.0) {
-                    let before = a.borrow().config.blur_background;
-                    { let mut s = a.borrow_mut(); s.config.blur_background = !before; }
-                    set_toggle(w, &a, "blur", before, !before);
+                } else if hit(x, y, TX - 5.0, row_center(y2, 1) - 14.0, 40.0, 28.0) {
+                    let before = a.borrow().config.cursor_blink;
+                    { let mut s = a.borrow_mut(); s.config.cursor_blink = !before; }
+                    set_toggle(w, &a, "cursor_blink", before, !before);
                     a.borrow().queue_draw_all();
+                } else if hit(x, y, TX - 5.0, row_center(y2, 2) - 14.0, 40.0, 28.0) {
+                    let before = a.borrow().config.copy_on_select;
+                    { let mut s = a.borrow_mut(); s.config.copy_on_select = !before; }
+                    set_toggle(w, &a, "copy_on_select", before, !before);
                 } else {
-                    let cy = row_center(y2, 2);
-                    let slider_x = SX + 140.0;
-                    let slider_w = (RX - 12.0 - 48.0 - slider_x).max(80.0);
-                    if hit(x, y, slider_x, cy - 14.0, slider_w, 28.0) {
-                        let frac = ((x - slider_x) / slider_w).clamp(0.0, 1.0);
-                        { let mut s = a.borrow_mut(); s.config.transparency = (frac * 100.0).round(); }
-                        persist(&a);
-                        a.borrow().queue_draw_all();
-                    } else if hit(x, y, TX - 5.0, row_center(y2, 3) - 14.0, 40.0, 28.0) {
-                        let before = a.borrow().config.cursor_blink;
-                        { let mut s = a.borrow_mut(); s.config.cursor_blink = !before; }
-                        set_toggle(w, &a, "cursor_blink", before, !before);
-                        a.borrow().queue_draw_all();
-                    } else if hit(x, y, TX - 5.0, row_center(y2, 4) - 14.0, 40.0, 28.0) {
-                        let before = a.borrow().config.copy_on_select;
-                        { let mut s = a.borrow_mut(); s.config.copy_on_select = !before; }
-                        set_toggle(w, &a, "copy_on_select", before, !before);
-                    } else {
-                        let y3 = y2 + 5.0 * ROW_H + GAP;
-                        let cy = row_center(y3, 0);
-                        if hit(x, y, RX - 12.0 - 86.0, cy - 14.0, 86.0, 28.0) {
-                            open_config_in_editor(w, &a);
-                        }
+                    let y3 = y2 + 3.0 * ROW_H + GAP;
+                    let cy = row_center(y3, 0);
+                    if hit(x, y, RX - 12.0 - 86.0, cy - 14.0, 86.0, 28.0) {
+                        open_config_in_editor(w, &a);
                     }
                 }
             }
@@ -1264,23 +1247,7 @@ fn handle_page_click(w: &SettingsWindow, x: f64, y: f64) {
                 let path = config::terminal_conf_path();
                 if let Some(dir) = path.parent() { open_folder(dir); }
             } else if hit(x, y, RX - 12.0 - 78.0, row_center(y1, 2) - 14.0, 78.0, 28.0) {
-                let fresh = Config::load();
-                let family = if !fresh.font_family.is_empty() && config::monospace_fonts().iter().any(|f| f == &fresh.font_family) {
-                    fresh.font_family.clone()
-                } else { config::preferred_mono_font() };
-                {
-                    let mut s = a.borrow_mut();
-                    s.font_family = family.clone();
-                    s.config = fresh;
-                    s.config.font_family = family;
-                    s.font_size = s.config.font_size as f64;
-                    s.schemes = crate::theme::load_schemes();
-                }
-                crate::ui::apply_layout(&a, true);
-                crate::ui::refresh_fetch(&a);
-                crate::ui::update_status(&a);
-                a.borrow().queue_draw_all();
-                crate::ui::notify(&a, "Settings reloaded", "finn-terminal.conf", "refresh-cw");
+                crate::ui::reload_config_from_disk(&a, true);
             }
         }
     }

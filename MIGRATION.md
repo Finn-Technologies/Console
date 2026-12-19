@@ -160,3 +160,30 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
 - Menu widths widened and clamped above the status bar; stuck rail hover
   tooltip cleared on overlay open. `vt::resize` now resizes the alt screen
   and restores normalized grids (test added, 20 tests total).
+
+
+## 9. Cleaner background UI, icon picker, config freedom, MCP config tools
+
+- Background settings reduced to one Background slider (0% solid/dark to 100%
+  wallpaper; default 25%); removed Background segmented control and Blur
+  toggle from Settings and Appearance. Render uses transparency in split screen
+  too (no more opaque split panes).
+- Font size controls removed from the horizontal header, overflow menu and
+  Appearance overlay; font size lives only in Settings -> Appearance.
+- Font names render in their own font in Appearance dropdown, field and
+  Settings picker. Close-confirmation alert redesigned; notifications fixed
+  (author/detail/kind arguments corrected) and moved clear of the Appearance.
+- Icon picker rebuilt: 760x520 adaptive modal, 24 vector icons in 6x4 grid,
+  hover/selection, preview name, No icon/Cancel/Apply. Per-tab icon storage now
+  keeps every tab independent; new tabs seed from `tabIcon`.
+- Horizontal/vertical tab dragging activates on 6px movement as well as hold,
+  and no longer steals focus mid-drag.
+- Fetch shows CPU/Memory/Disk/GPU/Load/Clock rows when the status bar is hidden.
+- Config file is now a fully commented 36-key template explaining themes,
+  blur/transparency, fonts, tabs, status bar, fetch, Hacker effects and
+  behaviour. Save updates in place preserving user comments and unknown keys;
+  watcher reloads live after external edits.
+- `finn-mcp` (FinnOS) gained `terminal_config_read` and `terminal_config_update`
+  with validation, comment preservation and atomic writes; argument validation
+  restored for all MCP tools. Commit d07ebc9f on
+  `feat/finn-mcp-terminal-config` (fork).

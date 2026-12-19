@@ -28,11 +28,12 @@ pub fn measure(cr: &cairo::Context, font_family: &str, font_px: f64) -> Metrics 
 
 pub fn pad_x(split: bool) -> f64 { if split { 24.0 } else { 30.0 } }
 pub fn fetch_scale(font_px: f64) -> f64 { (font_px / 13.0).clamp(0.75, 1.75) }
-pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool, compact: bool, scale: f64) -> f64 {
+pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool, compact: bool, scale: f64, show_sysinfo: bool) -> f64 {
     if alt { if split { 10.0 } else { 14.0 } }
     else if banner_visible {
         let s = scale.clamp(0.75, 1.75);
-        if compact { 14.0 + 136.0 * s + 12.0 } else { 18.0 + 198.0 * s + 28.0 }
+        let extra = if show_sysinfo { if compact { 3.0 * 16.0 } else { 3.0 * 17.5 } } else { 0.0 };
+        if compact { 14.0 + (136.0 + extra) * s + 12.0 } else { 18.0 + (198.0 + extra) * s + 28.0 }
     }
     else if split { 28.0 }
     else if vertical { 50.0 }
@@ -146,6 +147,8 @@ pub const TAB_ICON_CHOICES: &[(&str, &str)] = &[
     ("database", "Database"), ("globe", "Web"), ("folder", "Files"), ("git-branch", "Git"),
     ("package", "Package"), ("settings", "Settings"), ("star", "Star"), ("sparkles", "Sparkles"),
     ("shield", "Shield"), ("cloud", "Cloud"), ("cpu", "System"), ("activity", "Monitor"),
+    ("wrench", "Tools"), ("play", "Run"), ("layers", "Layers"), ("zap", "Fast"),
+    ("bookmark", "Bookmark"), ("search", "Search"), ("key-round", "Keys"), ("file-text", "Docs"),
 ];
 
 pub fn normalize_tab_icon(icon: &str) -> String {
@@ -559,8 +562,7 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     }
     let blurred = st.config.background == "blurred" && st.config.blur_background;
     let alpha = if blurred {
-        let base = (1.0 - st.config.transparency / 100.0).clamp(0.18, 1.0);
-        if st.split { 1.0 } else { base }
+        (1.0 - st.config.transparency / 100.0).clamp(0.0, 1.0)
     } else { 1.0 };
     cr.save().ok();
     cr.set_operator(cairo::Operator::Source);
@@ -615,11 +617,12 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     let px = pad_x(st.split);
     let compact_banner = st.split || width < 760.0;
     let fscale = fetch_scale(st.font_px);
-    let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical", compact_banner, fscale);
+    let show_sysinfo = !st.config.show_status_bar;
+    let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical", compact_banner, fscale, show_sysinfo);
 
     if st.show_banner && !alt {
         if let Some(info) = st.banner {
-            draw_fetch_banner(cr, px, if compact_banner { 14.0 } else { 18.0 }, width - 2.0 * px, scheme, info, st.font_family, compact_banner, fscale, st.config.fetch_rain, st.rain_tick);
+            draw_fetch_banner(cr, px, if compact_banner { 14.0 } else { 18.0 }, width - 2.0 * px, scheme, info, st.font_family, compact_banner, fscale, st.config.fetch_rain, st.rain_tick, show_sysinfo);
         }
     }
 
@@ -792,7 +795,7 @@ fn draw_suggestions(cr: &cairo::Context, st: &RenderState, width: f64, height: f
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, compact: bool, scale: f64, rain_level: i32, rain_tick: u64) -> f64 {
+pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, compact: bool, scale: f64, rain_level: i32, rain_tick: u64, show_sysinfo: bool) -> f64 {
     let scale = scale.clamp(0.75, 1.75);
     cr.save().ok();
     cr.translate(x, y);
@@ -802,7 +805,9 @@ pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, sc
     let max_width = (max_width / scale).max(220.0);
     let chrome = &scheme.chrome;
     let card_w = if compact { max_width.max(260.0) } else { max_width.min(640.0) };
-    let card_h = if compact { 136.0 } else { 198.0 };
+    let row_h = if compact { 16.0 } else { 17.5 };
+    let extra_rows = if show_sysinfo { 3.0 } else { 0.0 };
+    let card_h = (if compact { 136.0 } else { 198.0 }) + extra_rows * row_h;
     // soft layered shadow (no harsh offset blob)
     for i in 0..4 {
         let spread = 2.0 + i as f64 * 2.0;
@@ -885,20 +890,27 @@ pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, sc
     stroke_round(cr, px + 0.5, y + pad + 0.5, pw - 1.0, 19.0, 7.0, scheme.accent, 0.26, 1.0);
     text_mono_vcenter(cr, mono, px + pw * 0.5, y + pad + 10.0, &pill, ps, 500, chrome.fetch_scheme, 1.0, "center");
     // rows in two columns
-    let left_rows: [(&str, String); 4] = [
+    let mut left_rows: Vec<(&str, String)> = vec![
         ("OS", info.os.clone()),
         ("Session", if info.session.contains("wayland") { "finn-comp · Wayland".into() } else { info.session.clone() }),
         ("Shell", info.shell.clone()),
         ("UI Kit", info.ui_kit.clone()),
     ];
-    let right_rows: [(&str, String); 4] = [
+    let mut right_rows: Vec<(&str, String)> = vec![
         ("Display", info.display.clone()),
         ("Boot", info.boot.clone()),
         ("Dir", info.dir.clone()),
         ("Host", info.host.clone()),
     ];
+    if show_sysinfo {
+        left_rows.push(("CPU", info.cpu.clone()));
+        left_rows.push(("Memory", info.memory.clone()));
+        left_rows.push(("Disk", info.disk.clone()));
+        right_rows.push(("GPU", info.gpu.clone()));
+        right_rows.push(("Load", info.load.clone()));
+        right_rows.push(("Clock", info.refreshed.clone()));
+    }
     let row_start = y + pad + if compact { 42.0 } else { 54.0 };
-    let row_h = if compact { 16.0 } else { 17.5 };
     let gap = if compact { 14.0 } else { 26.0 };
     let col_w = (card_w - 2.0 * pad - gap) * 0.5;
     let key_w = if compact { 54.0 } else { 68.0 };

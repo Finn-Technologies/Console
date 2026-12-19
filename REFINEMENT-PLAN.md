@@ -80,3 +80,14 @@ Rust terminal on top of the existing v6 base.
 - [x] FinnOS theme dark by default; Settings adapts to system light/dark.
 - [x] Rebuild Settings to match the system Settings app (800×500).
 - [x] Fix Copy/Select clipping; open config file from Settings in nano.
+
+
+## 12. Follow-up review 3
+- [x] Font names rendered in their own font; single Background slider (0=dark).
+- [x] Remove header/overflow/Appearance font-size controls; Settings only.
+- [x] Redesign close terminal dialog; fix toast arguments/overlap.
+- [x] Fix Settings reachability (show_all/present, close on Open file).
+- [x] Robust horizontal tab drag; per-tab icon storage; rebuild icon picker.
+- [x] Transparent split background; Fetch sysinfo when status bar hidden.
+- [x] Fully commented config template, preserved comments, live reload.
+- [x] finn-mcp terminal config tools (commit d07ebc9f).
