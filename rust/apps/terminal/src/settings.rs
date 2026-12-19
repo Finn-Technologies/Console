@@ -2,11 +2,12 @@
 
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, os::unix::fs::PermissionsExt, rc::{Rc, Weak}};
 
+use finn_ui::glass::rounded_rect_path;
 use gtk::{cairo, gdk, glib, prelude::*};
 
 use crate::{
     config::{self, Config},
-    render::{brand_mark, draw_icon, fill_round, stroke_round, text_mono, text_ui, ui_width, mono_width},
+    render::{brand_mark, draw_icon, draw_tab_icon, fill_round, stroke_round, text_mono, text_ui, text_mono_vcenter, text_ui_vcenter, ui_width, mono_width},
     state::AppState,
     theme::Rgb,
 };
@@ -15,7 +16,6 @@ const INK: u32 = 0x0F141A;
 const DIM: u32 = 0x525866;
 const MUTE: u32 = 0x868E9B;
 const ACCENT: u32 = 0x007BFF;
-const DANGER: u32 = 0xEF4444;
 
 #[derive(Clone)]
 struct Provider {
@@ -258,11 +258,11 @@ fn toggle_light(cr: &cairo::Context, x: f64, y: f64, on: bool) {
 fn button_light(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, label: &str, primary: bool, enabled: bool) {
     if primary {
         fill_round(cr, x, y, w, h, 9.0, dark(if enabled { ACCENT } else { 0x9AA3B2 }), 1.0);
-        text_ui(cr, x + w * 0.5, y + (h - 17.0) * 0.5, label, 12.5, 500, dark(0xFFFFFF), 1.0, "center");
+        text_ui_vcenter(cr, x + w * 0.5, y + h * 0.5, label, 12.5, 500, dark(0xFFFFFF), 1.0, "center");
     } else {
         fill_round(cr, x, y, w, h, 9.0, dark(0xF4F6FA), 1.0);
         stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 9.0, dark(0x0F141A), 0.08, 1.0);
-        text_ui(cr, x + w * 0.5, y + (h - 17.0) * 0.5, label, 12.5, 500, dark(INK), 1.0, "center");
+        text_ui_vcenter(cr, x + w * 0.5, y + h * 0.5, label, 12.5, 500, dark(INK), 1.0, "center");
     }
 }
 fn segmented_light(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, labels: &[&str], active: usize) {
@@ -276,26 +276,27 @@ fn segmented_light(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, labels: 
             fill_round(cr, sx, y + 2.0, sw, h - 4.0, 7.0, dark(0xFFFFFF), 1.0);
             stroke_round(cr, sx + 0.5, y + 2.5, sw - 1.0, h - 5.0, 7.0, dark(0x0F141A), 0.07, 1.0);
         }
-        text_ui(cr, sx + sw * 0.5, y + (h - 16.0) * 0.5, label, 12.0, 500, if sel { dark(INK) } else { dark(DIM) }, 1.0, "center");
+        text_ui_vcenter(cr, sx + sw * 0.5, y + h * 0.5, label, 12.0, 500, if sel { dark(INK) } else { dark(DIM) }, 1.0, "center");
     }
 }
 fn page_title(cr: &cairo::Context, title: &str, subtitle: &str) {
-    text_ui(cr, 284.0, 20.0, title, 26.0, 600, dark(INK), 1.0, "left");
-    text_ui(cr, 284.0, 58.0, subtitle, 12.5, 400, dark(DIM), 1.0, "left");
+    text_ui_vcenter(cr, 284.0, 34.0, title, 26.0, 600, dark(INK), 1.0, "left");
+    text_ui_vcenter(cr, 284.0, 65.0, subtitle, 12.5, 400, dark(DIM), 1.0, "left");
 }
 fn footnote(cr: &cairo::Context, y: f64, text: &str) {
     fill_round(cr, 284.0, y, 808.0, 34.0, 10.0, dark(0xFFFFFF), 0.68);
     stroke_round(cr, 284.5, y + 0.5, 807.0, 33.0, 10.0, dark(0x0F141A), 0.05, 1.0);
     draw_icon(cr, "info", 296.0, y + 10.0, 14.0, dark(MUTE), 0.95);
-    text_ui(cr, 318.0, y + 9.0, text, 11.5, 400, dark(DIM), 1.0, "left");
+    text_ui_vcenter(cr, 318.0, y + 17.0, text, 11.5, 400, dark(DIM), 1.0, "left");
 }
 
 fn draw_settings(cr: &cairo::Context, w: &SettingsWindow, width: f64, height: f64) {
     let Some(app_rc) = w.app() else { return };
     let s = app_rc.borrow();
-    let (r, g, b) = dark(0xF4F4F6).f();
-    let _ = (r, g, b);
-    fill_round(cr, 0.0, 0.0, width, height, 18.0, dark(0xF4F4F6), 1.0);
+    cr.save().ok();
+    rounded_rect_path(cr, 0.0, 0.0, width, height, 18.0);
+    cr.clip();
+    fill_round(cr, 0.0, 0.0, width, height, 0.0, dark(0xF4F4F6), 1.0);
     // Sidebar glass
     let (r, g, b) = dark(0xFFFFFF).f();
     let grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
@@ -307,16 +308,16 @@ fn draw_settings(cr: &cairo::Context, w: &SettingsWindow, width: f64, height: f6
     fill_round(cr, 251.0, 0.0, 1.0, height, 0.0, dark(0x0F141A), 0.10);
     let chrome = render_chrome();
     brand_mark(cr, 18.0, 20.0, 22.0, &chrome, 1.0);
-    text_ui(cr, 50.0, 20.0, "Terminal settings", 15.0, 600, dark(INK), 1.0, "left");
+    text_ui_vcenter(cr, 50.0, 31.0, "Terminal settings", 15.0, 600, dark(INK), 1.0, "left");
     // search
     fill_round(cr, 16.0, 64.0, 220.0, 34.0, 10.0, dark(0xFFFFFF), if w.search_focus.get() { 0.92 } else { 0.72 });
     stroke_round(cr, 16.5, 64.5, 219.0, 33.0, 10.0, if w.search_focus.get() { dark(ACCENT) } else { dark(0x0F141A) }, if w.search_focus.get() { 0.8 } else { 0.08 }, 1.0);
     draw_icon(cr, "search", 26.0, 74.0, 14.0, dark(DIM), 0.9);
     let sq = w.search.borrow();
     let shown = if sq.is_empty() { "Search settings" } else { sq.as_str() };
-    text_ui(cr, 48.0, 73.0, shown, 12.5, 400, if sq.is_empty() { dark(MUTE) } else { dark(INK) }, 1.0, "left");
-    text_mono(cr, "JetBrains Mono", 226.0, 76.0, "Ctrl+,", 10.0, 400, dark(MUTE), 0.9, "right");
-    text_ui(cr, 18.0, 116.0, "TERMINAL", 10.5, 600, dark(0x6B7280), 1.0, "left");
+    text_ui_vcenter(cr, 48.0, 81.0, shown, 12.5, 400, if sq.is_empty() { dark(MUTE) } else { dark(INK) }, 1.0, "left");
+    text_mono_vcenter(cr, "JetBrains Mono", 226.0, 81.0, "Ctrl+,", 10.0, 400, dark(MUTE), 0.9, "right");
+    text_ui_vcenter(cr, 18.0, 122.0, "TERMINAL", 10.5, 600, dark(0x6B7280), 1.0, "left");
     let navs = [
         (0, "Appearance", "palette"), (1, "Tabs", "panel-left"), (2, "Status bar", "activity"),
         (3, "API Keys", "key-round"), (4, "Fetch", "monitor"), (5, "Behaviour", "sliders-horizontal"),
@@ -330,19 +331,19 @@ fn draw_settings(cr: &cairo::Context, w: &SettingsWindow, width: f64, height: f6
             stroke_round(cr, 12.5, y + 0.5, 227.0, 35.0, 10.0, dark(ACCENT), 0.20, 1.0);
         }
         draw_icon(cr, icon, 22.0, y + 10.0, 16.0, if active { dark(ACCENT) } else { dark(0x525866) }, 0.95);
-        text_ui(cr, 48.0, y + 9.0, label, 13.5, if active { 600 } else { 500 }, if active { dark(ACCENT) } else { dark(0x2F3644) }, 1.0, "left");
+        text_ui_vcenter(cr, 48.0, y + 18.0, label, 13.5, if active { 600 } else { 500 }, if active { dark(ACCENT) } else { dark(0x2F3644) }, 1.0, "left");
     }
     // version card
     fill_round(cr, 12.0, 624.0, 228.0, 100.0, 12.0, dark(0xFFFFFF), 0.65);
     stroke_round(cr, 12.5, 624.5, 227.0, 99.0, 12.0, dark(0xFFFFFF), 0.85, 1.0);
-    text_ui(cr, 28.0, 638.0, "FinnOS Terminal", 12.5, 600, dark(INK), 1.0, "left");
-    text_ui(cr, 28.0, 658.0, "1.1.0 · Beta build 2026.12", 11.0, 400, dark(DIM), 1.0, "left");
+    text_ui_vcenter(cr, 28.0, 646.0, "FinnOS Terminal", 12.5, 600, dark(INK), 1.0, "left");
+    text_ui_vcenter(cr, 28.0, 666.0, "1.1.0 · Beta build 2026.12", 11.0, 400, dark(DIM), 1.0, "left");
     fill_round(cr, 168.0, 636.0, 56.0, 24.0, 8.0, dark(0xFFFFFF), 1.0);
     stroke_round(cr, 168.5, 636.5, 55.0, 23.0, 8.0, dark(0x0F141A), 0.08, 1.0);
-    text_ui(cr, 196.0, 642.0, "Update", 11.0, 500, dark(INK), 1.0, "center");
+    text_ui_vcenter(cr, 196.0, 648.0, "Update", 11.0, 500, dark(INK), 1.0, "center");
     cr.set_source_rgb(0x16 as f64 / 255.0, 0xA3 as f64 / 255.0, 0x4A as f64 / 255.0);
     cr.arc(31.0, 690.0, 3.0, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
-    text_mono(cr, "JetBrains Mono", 40.0, 683.0, "Saved automatically", 11.0, 400, dark(DIM), 1.0, "left");
+    text_mono_vcenter(cr, "JetBrains Mono", 40.0, 690.0, "Saved automatically", 11.0, 400, dark(DIM), 1.0, "left");
 
     // Page headers
     let titles = [
@@ -361,7 +362,7 @@ fn draw_settings(cr: &cairo::Context, w: &SettingsWindow, width: f64, height: f6
     stroke_round(cr, 776.5, 20.5, 215.0, 27.0, 9.0, dark(0x0F141A), 0.05, 1.0);
     cr.set_source_rgb(0x16 as f64 / 255.0, 0xA3 as f64 / 255.0, 0x4A as f64 / 255.0);
     cr.arc(789.0, 34.0, 3.0, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
-    text_mono(cr, "JetBrains Mono", 799.0, 27.0, "Saved · finn-terminal.conf", 11.0, 500, dark(DIM), 1.0, "left");
+    text_mono_vcenter(cr, "JetBrains Mono", 799.0, 34.0, "Saved · finn-terminal.conf", 11.0, 500, dark(DIM), 1.0, "left");
     // Window controls
     fill_round(cr, 1004.0, 14.0, 100.0, 32.0, 11.0, dark(0xFFFFFF), 0.72);
     stroke_round(cr, 1004.5, 14.5, 99.0, 31.0, 11.0, dark(0xFFFFFF), 0.88, 1.0);
@@ -379,6 +380,7 @@ fn draw_settings(cr: &cairo::Context, w: &SettingsWindow, width: f64, height: f6
         _ => draw_page_configuration(cr, w, &s),
     }
     if w.provider_modal.get() { draw_provider_modal(cr, w, width, height); }
+    cr.restore().ok();
 }
 
 fn render_chrome() -> crate::theme::Chrome {
@@ -399,7 +401,7 @@ fn scheme_desc(name: &str) -> &'static str {
     }
 }
 
-fn draw_page_appearance(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
+fn draw_page_appearance(cr: &cairo::Context, _w: &SettingsWindow, s: &AppState) {
     let sch = s.current_scheme();
     let c = &sch.chrome;
     let _ = c;
@@ -447,7 +449,7 @@ fn draw_page_appearance(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
     footnote(cr, 686.0, "Changes apply live to every open tab and split pane.");
 }
 
-fn draw_page_tabs(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
+fn draw_page_tabs(cr: &cairo::Context, _w: &SettingsWindow, s: &AppState) {
     card(cr, 284.0, 92.0, 808.0, 136.0);
     label_detail(cr, 304.0, 102.0, "Vertical tab rail", "Tabs as a list on the left instead of the top");
     toggle_light(cr, 1034.0, 115.0, s.config.tab_position == "vertical");
@@ -456,8 +458,9 @@ fn draw_page_tabs(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
     toggle_light(cr, 1034.0, 183.0, s.config.tab_show_icons);
     card(cr, 284.0, 240.0, 808.0, 84.0);
     label_detail(cr, 304.0, 250.0, "Symbol for the active tab", "Also with Ctrl+Shift+E or right-click on a tab");
-    let icon = s.tab_icon(s.active_id);
-    text_ui(cr, 900.0, 268.0, &icon, 13.0, 500, dark(INK), 1.0, "left");
+    let icon = crate::render::normalize_tab_icon(&s.tab_icon(s.active_id));
+    fill_round(cr, 894.0, 260.0, 34.0, 34.0, 10.0, dark(0xF4F6FA), 1.0);
+    draw_tab_icon(cr, &icon, 903.0, 269.0, 16.0, dark(INK), 0.95);
     button_light(cr, 980.0, 267.0, 92.0, 30.0, "Choose", false, true);
     fill_round(cr, 284.0, 336.0, 808.0, 96.0, 14.0, dark(0xF0F7FF), 1.0);
     stroke_round(cr, 284.5, 336.5, 807.0, 95.0, 14.0, dark(ACCENT), 0.12, 1.0);
@@ -475,10 +478,10 @@ fn draw_page_tabs(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
         let y = 516.0 + i as f64 * 36.0;
         let p = tab.borrow();
         if i % 2 == 1 { fill_round(cr, 304.0, y, 768.0, 34.0, 8.0, dark(0xF4F6FA), 0.75); }
-        text_ui(cr, 314.0, y + 9.0, &s.tab_icon(p.id), 13.5, 400, dark(INK), 1.0, "left");
-        text_mono(cr, &s.font_family, 344.0, y + 9.0, &p.title, 12.5, 500, dark(INK), 1.0, "left");
+        draw_tab_icon(cr, &s.tab_icon(p.id), 314.0, y + 10.0, 14.0, dark(INK), 0.85);
+        text_mono_vcenter(cr, &s.font_family, 342.0, y + 17.0, &p.title, 12.5, 500, dark(INK), 1.0, "left");
         let state = if p.id == s.active_id { "active tab" } else if p.dead.get() { "finished" } else { "open" };
-        text_ui(cr, 964.0, y + 11.0, state, 10.5, 500, if p.id == s.active_id { dark(ACCENT) } else { dark(MUTE) }, 1.0, "left");
+        text_ui_vcenter(cr, 964.0, y + 17.0, state, 10.5, 500, if p.id == s.active_id { dark(ACCENT) } else { dark(MUTE) }, 1.0, "left");
     }
     footnote(cr, 686.0, "Right-click any tab for Rename, Choose icon…, Split Screen and Close.");
 }
@@ -563,23 +566,23 @@ fn draw_page_api(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
     fill_round(cr, 284.0, 92.0, 808.0, 54.0, 14.0, dark(0xE8F3FF), 1.0);
     stroke_round(cr, 284.5, 92.5, 807.0, 53.0, 14.0, dark(ACCENT), 0.12, 1.0);
     draw_icon(cr, "info", 302.0, 108.0, 16.0, dark(ACCENT), 0.95);
-    text_ui(cr, 326.0, 106.0, "Keys live in ~/.config/finn/agents.env (0600). The eye reveals the saved key; saving replaces it.", 12.0, 400, dark(0x33465C), 1.0, "left");
+    text_ui_vcenter(cr, 326.0, 119.0, "Keys live in ~/.config/finn/agents.env (0600). The eye reveals the saved key; saving replaces it.", 12.0, 400, dark(0x33465C), 1.0, "left");
     let providers: Vec<Provider> = w.providers.borrow().clone();
     let focus_idx = *w.key_focus.borrow();
     for (i, p) in providers.iter().take(3).enumerate() {
         let cy = 160.0 + i as f64 * 166.0;
         card(cr, 284.0, cy, 808.0, 152.0);
         fill_round(cr, 304.0, cy + 16.0, 34.0, 34.0, 10.0, if i == 0 { dark(0xE8F3FF) } else { dark(0xEEF1F5) }, 1.0);
-        text_ui(cr, 321.0, cy + 24.0, &p.letter, 15.0, 600, dark(INK), 1.0, "center");
-        text_ui(cr, 350.0, cy + 14.0, &p.name, 14.0, 600, dark(INK), 1.0, "left");
-        text_mono(cr, "JetBrains Mono", 350.0, cy + 36.0, &p.env, 11.5, 400, dark(DIM), 1.0, "left");
+        text_ui_vcenter(cr, 321.0, cy + 33.0, &p.letter, 15.0, 600, dark(INK), 1.0, "center");
+        text_ui_vcenter(cr, 350.0, cy + 24.0, &p.name, 14.0, 600, dark(INK), 1.0, "left");
+        text_mono_vcenter(cr, "JetBrains Mono", 350.0, cy + 44.0, &p.env, 11.5, 400, dark(DIM), 1.0, "left");
         let val = w.key_values.borrow().get(&p.env).cloned().unwrap_or_default();
         let has_key = !val.is_empty();
         let chip_bg = if has_key { dark(0xDCFCE7) } else { dark(0xEEF1F5) };
         let chip_fg = if has_key { dark(0x15803D) } else { dark(0x6B7280) };
         let chip_w = 62.0;
         fill_round(cr, 1072.0 - chip_w, cy + 14.0, chip_w, 22.0, 11.0, chip_bg, 1.0);
-        text_ui(cr, 1072.0 - chip_w * 0.5, cy + 18.0, if has_key { "saved" } else { "no key" }, 10.5, 500, chip_fg, 1.0, "center");
+        text_ui_vcenter(cr, 1072.0 - chip_w * 0.5, cy + 25.0, if has_key { "saved" } else { "no key" }, 10.5, 500, chip_fg, 1.0, "center");
         // key field
         fill_round(cr, 350.0, cy + 64.0, 600.0, 34.0, 9.0, dark(0xF4F6FA), 1.0);
         stroke_round(cr, 350.5, cy + 64.5, 599.0, 33.0, 9.0, if focus_idx == Some(i) { dark(ACCENT) } else { dark(0x0F141A) }, if focus_idx == Some(i) { 0.8 } else { 0.07 }, 1.0);
@@ -587,15 +590,15 @@ fn draw_page_api(cr: &cairo::Context, w: &SettingsWindow, s: &AppState) {
         let shown = if focus_idx == Some(i) { if val.is_empty() { "Paste API key…".to_owned() } else { val.clone() } }
             else if has_key { if reveal { val.clone() } else { mask_key(&val) } } else { "Paste API key…".to_owned() };
         let tcol = if (focus_idx == Some(i) || has_key) && !(focus_idx != Some(i) && !has_key) { dark(INK) } else { dark(MUTE) };
-        text_mono(cr, "JetBrains Mono", 362.0, cy + 73.0, &shown, 12.5, 400, tcol, 1.0, "left");
+        text_mono_vcenter(cr, "JetBrains Mono", 362.0, cy + 81.0, &shown, 12.5, 400, tcol, 1.0, "left");
         if has_key { draw_icon(cr, "eye", 920.0, cy + 73.0, 16.0, dark(DIM), if reveal { 1.0 } else { 0.7 }); }
         button_light(cr, 964.0, cy + 72.0, 96.0, 30.0, "Save", true, has_key);
-        text_ui(cr, 304.0, cy + 122.0, &p.note, 11.0, 400, dark(DIM), 1.0, "left");
+        text_ui_vcenter(cr, 304.0, cy + 126.0, &p.note, 11.0, 400, dark(DIM), 1.0, "left");
     }
     fill_round(cr, 284.0, 492.0, 808.0, 64.0, 14.0, dark(0xFFFFFF), 0.72);
     stroke_round(cr, 284.5, 492.5, 807.0, 63.0, 14.0, dark(0x0F141A), 0.05, 1.0);
-    text_ui(cr, 304.0, 504.0, "Add provider", 13.5, 500, dark(INK), 1.0, "left");
-    text_ui(cr, 304.0, 525.0, "307 providers searchable · models.dev (MIT)", 11.5, 400, dark(DIM), 1.0, "left");
+    text_ui_vcenter(cr, 304.0, 514.0, "Add provider", 13.5, 500, dark(INK), 1.0, "left");
+    text_ui_vcenter(cr, 304.0, 534.0, "307 providers searchable · models.dev (MIT)", 11.5, 400, dark(DIM), 1.0, "left");
     button_light(cr, 976.0, 511.0, 96.0, 30.0, "Add…", false, true);
     footnote(cr, 686.0, "There is no AI assistant and no AI command in the terminal — this page only manages API keys.");
 }
@@ -674,12 +677,12 @@ fn draw_page_configuration(cr: &cairo::Context, w: &SettingsWindow, s: &AppState
     card(cr, 284.0, 92.0, 808.0, 176.0);
     fill_round(cr, 304.0, 108.0, 768.0, 38.0, 9.0, dark(0xF4F6FA), 1.0);
     draw_icon(cr, "folder", 318.0, 119.0, 16.0, dark(DIM), 0.9);
-    text_mono(cr, &s.font_family, 344.0, 118.0, "~/.config/finn/finn-terminal.conf", 12.5, 500, dark(INK), 1.0, "left");
+    text_mono_vcenter(cr, &s.font_family, 344.0, 127.0, "~/.config/finn/finn-terminal.conf", 12.5, 500, dark(INK), 1.0, "left");
     draw_icon(cr, "copy", 1048.0, 119.0, 15.0, dark(MUTE), 0.9);
     let detail = "All app switches live here: [General], [fx], [tabs], [statusBar], [agents] and [session]. Manual edits apply after Reload.";
     let lines = wrap_help(cr, detail, 12.0, 400, 760.0);
     for (i, l) in lines.iter().enumerate() { text_ui(cr, 304.0, 158.0 + i as f64 * 16.0, l, 12.0, 400, dark(DIM), 1.0, "left"); }
-    button_light(cr, 304.0, 208.0, 120.0, 30.0, "Open in nano", true, true);
+    button_light(cr, 304.0, 208.0, 120.0, 30.0, "Open folder", true, true);
     button_light(cr, 434.0, 208.0, 92.0, 30.0, "Reload", false, true);
     card(cr, 284.0, 280.0, 808.0, 316.0);
     text_ui(cr, 304.0, 296.0, "KEYBOARD SHORTCUTS", 10.5, 600, dark(0x6B7280), 1.0, "left");
@@ -697,15 +700,15 @@ fn draw_page_configuration(cr: &cairo::Context, w: &SettingsWindow, s: &AppState
         let y = 328.0 + i as f64 * 36.0;
         let kw = mono_width(cr, &s.font_family, key, 10.5, 500) + 18.0;
         fill_round(cr, 304.0, y, kw, 24.0, 6.0, dark(0xF4F6FA), 1.0);
-        text_mono(cr, &s.font_family, 304.0 + kw * 0.5, y + 6.0, key, 10.5, 500, dark(INK), 1.0, "center");
-        text_ui(cr, 456.0, y + 3.0, label, 12.5, 400, dark(DIM), 1.0, "left");
+        text_mono_vcenter(cr, &s.font_family, 304.0 + kw * 0.5, y + 12.0, key, 10.5, 500, dark(INK), 1.0, "center");
+        text_ui_vcenter(cr, 456.0, y + 12.0, label, 12.5, 400, dark(DIM), 1.0, "left");
     }
     for (i, (key, label)) in right.iter().enumerate() {
         let y = 328.0 + i as f64 * 36.0;
         let kw = mono_width(cr, &s.font_family, key, 10.5, 500) + 18.0;
         fill_round(cr, 700.0, y, kw, 24.0, 6.0, dark(0xF4F6FA), 1.0);
-        text_mono(cr, &s.font_family, 700.0 + kw * 0.5, y + 6.0, key, 10.5, 500, dark(INK), 1.0, "center");
-        text_ui(cr, 852.0, y + 3.0, label, 12.5, 400, dark(DIM), 1.0, "left");
+        text_mono_vcenter(cr, &s.font_family, 700.0 + kw * 0.5, y + 12.0, key, 10.5, 500, dark(INK), 1.0, "center");
+        text_ui_vcenter(cr, 852.0, y + 12.0, label, 12.5, 400, dark(DIM), 1.0, "left");
     }
     footnote(cr, 612.0, "Every setting lives in finn-terminal.conf and is written the moment you change it.");
 }
@@ -718,17 +721,17 @@ fn draw_provider_modal(cr: &cairo::Context, w: &SettingsWindow, width: f64, heig
     let (px, py, pw, ph) = (280.0, 160.0, 560.0, 420.0);
     fill_round(cr, px, py, pw, ph, 18.0, dark(0xF8FAFD), 1.0);
     stroke_round(cr, px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, 18.0, dark(0x0F141A), 0.08, 1.0);
-    text_ui(cr, px + 24.0, py + 20.0, "Add provider", 17.0, 600, dark(INK), 1.0, "left");
-    text_ui(cr, px + 24.0, py + 46.0, "Set an API key for a provider · keys stay in agents.env (0600)", 12.0, 400, dark(DIM), 1.0, "left");
+    text_ui_vcenter(cr, px + 24.0, py + 32.0, "Add provider", 17.0, 600, dark(INK), 1.0, "left");
+    text_ui_vcenter(cr, px + 24.0, py + 56.0, "Set an API key for a provider · keys stay in agents.env (0600)", 12.0, 400, dark(DIM), 1.0, "left");
     draw_icon(cr, "x", px + pw - 40.0, py + 20.0, 16.0, dark(DIM), 0.9);
     fill_round(cr, px + 24.0, py + 72.0, pw - 48.0, 40.0, 10.0, dark(0xFFFFFF), 1.0);
     stroke_round(cr, px + 24.5, py + 72.5, pw - 49.0, 39.0, 10.0, dark(0x0F141A), 0.09, 1.0);
     draw_icon(cr, "search", px + 38.0, py + 84.0, 16.0, dark(DIM), 0.9);
     let q = w.provider_query.borrow();
-    text_ui(cr, px + 64.0, py + 83.0, if q.is_empty() { "Search 307 providers…" } else { q.as_str() }, 13.0, 400, if q.is_empty() { dark(MUTE) } else { dark(INK) }, 1.0, "left");
+    text_ui_vcenter(cr, px + 64.0, py + 92.0, if q.is_empty() { "Search 307 providers…" } else { q.as_str() }, 13.0, 400, if q.is_empty() { dark(MUTE) } else { dark(INK) }, 1.0, "left");
     let filtered = filtered_providers(w, &q.trim().to_lowercase());
-    text_ui(cr, px + 24.0, py + 124.0, &format!("{} of 307 providers", filtered.len().max(1)), 11.0, 400, dark(DIM), 1.0, "left");
-    text_ui(cr, px + pw - 24.0, py + 124.0, "Enter adds the first result · Esc closes", 11.0, 400, dark(MUTE), 1.0, "right");
+    text_ui_vcenter(cr, px + 24.0, py + 130.0, &format!("{} of 307 providers", filtered.len().max(1)), 11.0, 400, dark(DIM), 1.0, "left");
+    text_ui_vcenter(cr, px + pw - 24.0, py + 130.0, "Enter adds the first result · Esc closes", 11.0, 400, dark(MUTE), 1.0, "right");
     fill_round(cr, px + 24.0, py + 140.0, pw - 48.0, 192.0, 12.0, dark(0xFFFFFF), 0.72);
     stroke_round(cr, px + 24.5, py + 140.5, pw - 49.0, 191.0, 12.0, dark(0x0F141A), 0.06, 1.0);
     if filtered.is_empty() {
@@ -741,16 +744,16 @@ fn draw_provider_modal(cr: &cairo::Context, w: &SettingsWindow, width: f64, heig
             stroke_round(cr, px + 30.5, ry + 0.5, pw - 61.0, 53.0, 10.0, dark(ACCENT), 0.25, 1.0);
         }
         fill_round(cr, px + 42.0, ry + 8.0, 38.0, 38.0, 10.0, dark(0xEEF1F5), 1.0);
-        text_ui(cr, px + 61.0, ry + 17.0, &p.letter, 15.0, 600, dark(INK), 1.0, "center");
-        text_ui(cr, px + 94.0, ry + 8.0, &p.name, 13.5, 600, dark(INK), 1.0, "left");
-        text_mono(cr, "JetBrains Mono", px + 94.0, ry + 29.0, &p.env, 11.0, 400, dark(DIM), 1.0, "left");
+        text_ui_vcenter(cr, px + 61.0, ry + 27.0, &p.letter, 15.0, 600, dark(INK), 1.0, "center");
+        text_ui_vcenter(cr, px + 94.0, ry + 19.0, &p.name, 13.5, 600, dark(INK), 1.0, "left");
+        text_mono_vcenter(cr, "JetBrains Mono", px + 94.0, ry + 38.0, &p.env, 11.0, 400, dark(DIM), 1.0, "left");
         let chip = "models.dev";
         let cw = ui_width(cr, chip, 10.5, 500) + 18.0;
         fill_round(cr, px + pw - 56.0 - cw, ry + 17.0, cw, 22.0, 11.0, dark(0xE8F3FF), 1.0);
-        text_ui(cr, px + pw - 56.0 - cw * 0.5, ry + 21.5, chip, 10.5, 500, dark(0x1D5FA8), 1.0, "center");
+        text_ui_vcenter(cr, px + pw - 56.0 - cw * 0.5, ry + 28.0, chip, 10.5, 500, dark(0x1D5FA8), 1.0, "center");
     }
     draw_icon(cr, "info", px + 24.0, py + 346.0, 14.0, dark(MUTE), 0.9);
-    text_ui(cr, px + 46.0, py + 345.0, "No key is checked or sent here. A provider is only added to the list.", 11.0, 400, dark(DIM), 1.0, "left");
+    text_ui_vcenter(cr, px + 46.0, py + 352.0, "No key is checked or sent here. A provider is only added to the list.", 11.0, 400, dark(DIM), 1.0, "left");
     button_light(cr, px + 300.0, py + 372.0, 96.0, 30.0, "Cancel", false, true);
     let add_label = filtered.first().map(|p| format!("Add {}", p.name)).unwrap_or_else(|| "Add".into());
     button_light(cr, px + 408.0, py + 372.0, 128.0, 30.0, &add_label, true, !filtered.is_empty());
@@ -841,7 +844,11 @@ fn handle_page_click(w: &Rc<SettingsWindow>, _width: f64, _height: f64, x: f64, 
                 crate::ui::refresh_tabs(&a);
                 a.borrow().queue_draw_all();
             } else if hit(980.0, 267.0, 92.0, 30.0) {
-                crate::ui::cycle_tab_icon(&a, None);
+                a.borrow_mut().reopen_settings = true;
+                if let Some(sw) = a.borrow().settings_window.clone() { sw.window.hide(); }
+                crate::ui::open_icon_picker(&a, None);
+                let win = a.borrow().window.clone();
+                win.present();
             } else if hit(1000.0, 464.0, 72.0, 28.0) {
                 let _ = fs::remove_file(config::session_path());
                 crate::ui::notify(&a, "Saved session cleared", "info", "Tabs will start fresh on next launch");

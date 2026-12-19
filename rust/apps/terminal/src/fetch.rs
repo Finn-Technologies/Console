@@ -22,22 +22,31 @@ pub struct FetchInfo {
     pub load: String,
     pub cpu: String,
     pub scheme: String,
+    pub home_disk: (f64, f64),
+    pub swap: String,
+    pub net_iface: String,
+    pub net_ipv4: String,
+    pub net_dns: String,
+    pub net_traffic: String,
+    pub net_signal: String,
 }
 
 pub fn collect(scheme: &Scheme) -> FetchInfo {
     let host = system::hostname();
     let user = system::username();
-    let (_mu, _mt, _mp) = system::mem_info();
-    let (_du, _dt, _dp) = system::disk_info();
     let (l1, l2, l3) = system::load_avg();
     let (mu, mt, mp) = system::mem_info();
     let (du, dt, dp) = system::disk_info();
     let session_type = system::session_type();
     let session_label = if session_type.contains("wayland") { "wayland".to_string() } else { session_type.clone() };
-    let session_value = if session_type.contains("wayland") { "finn-comp · Wayland".into() } else { format!("{session_type}") };
     let shell = system::shell_name();
-    let shell_ver = system::shell_version();
     let time = system::local_time();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let (hu, ht, _) = system::disk_info_path(&home);
+    let (su, st) = system::swap_info();
+    let swap = if st > 0.0 { format!("{:.1} GB · {:.1} GB used", st, su) } else { "none".into() };
+    let (net_iface, net_ipv4, net_dns, net_traffic) = system::net_summary();
+    let net_signal = if net_iface == "—" { "—".into() } else { "—".into() };
     FetchInfo {
         user: user.clone(),
         host: host.clone(),
@@ -57,6 +66,13 @@ pub fn collect(scheme: &Scheme) -> FetchInfo {
         load: format!("{l1:.2}  {l2:.2}  {l3:.2}"),
         cpu: system::cpu_model(),
         scheme: scheme.name.clone(),
+        home_disk: (hu, ht),
+        swap,
+        net_iface,
+        net_ipv4,
+        net_dns,
+        net_traffic,
+        net_signal,
     }
 }
 

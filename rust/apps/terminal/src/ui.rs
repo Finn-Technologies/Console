@@ -6,10 +6,10 @@ use finn_ui::glass::{rounded_rect_path, GlassWindow};
 use gtk::{cairo, gdk, glib, prelude::*, Align, Box, DrawingArea, Orientation};
 
 use crate::{
-    config::{self, Config},
-    fetch::{self, FetchInfo},
-    render::{self, text_mono, text_ui, fill_round, stroke_round, draw_icon, brand_mark, ui_width, mono_width},
-    state::{AppState, MenuEntry, OverlayState},
+    config,
+    fetch,
+    render::{self, text_mono, text_ui, text_mono_vcenter, text_ui_vcenter, fill_round, stroke_round, draw_icon, draw_tab_icon, brand_mark, ui_width, mono_width, truncate_ui, truncate_mono},
+    state::{AppState, MenuEntry, OverlayState, TabDrag},
     system,
     terminal,
     theme::{self, Rgb},
@@ -67,7 +67,8 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
     rail.set_halign(Align::Start);
     rail.set_valign(Align::Fill);
     rail.set_margin_bottom(28);
-    rail.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::POINTER_MOTION_MASK);
+    rail.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK
+        | gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::BUTTON1_MOTION_MASK);
 
     let overlay_canvas = DrawingArea::new();
     overlay_canvas.set_hexpand(true);
@@ -77,6 +78,16 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
     overlay_canvas.set_can_focus(true);
     overlay_canvas.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK
         | gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::KEY_PRESS_MASK | gdk::EventMask::SCROLL_MASK);
+
+    let controls = DrawingArea::new();
+    controls.set_size_request(116, 42);
+    controls.set_halign(Align::End);
+    controls.set_valign(Align::Start);
+    controls.set_margin_top(6);
+    controls.set_margin_end(4);
+    controls.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::BUTTON_RELEASE_MASK);
+    controls.set_no_show_all(true);
+    overlay_canvas.set_no_show_all(true);
 
     let cfg = config::Config::load();
     let schemes = theme::load_schemes();
@@ -122,7 +133,11 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
         rain_tick: 0,
         split_ratio: 0.5,
         drag_tab: None,
+        anim_running: Cell::new(false),
+        controls: controls.clone(),
+        last_shortcut: None,
         settings_window: None,
+        reopen_settings: false,
         search_focus_tick: 0,
         last_bell: false,
         started: Instant::now(),
@@ -152,17 +167,21 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
     setup_header(&app);
     setup_rail(&app);
     setup_status(&app);
+    setup_controls(&app);
     setup_overlay(&app);
 
     {
         let root_overlay = app.borrow().root_overlay.clone();
         let root_box = app.borrow().root_box.clone();
         let rail = app.borrow().rail.clone();
+        let controls = app.borrow().controls.clone();
         let overlay_canvas = app.borrow().overlay_canvas.clone();
         root_overlay.add(&root_box);
         root_overlay.add_overlay(&rail);
+        root_overlay.add_overlay(&controls);
         root_overlay.add_overlay(&overlay_canvas);
         root_overlay.set_overlay_pass_through(&rail, false);
+        root_overlay.set_overlay_pass_through(&controls, false);
         root_overlay.set_overlay_pass_through(&overlay_canvas, true);
     }
 
@@ -178,6 +197,8 @@ pub(crate) fn apply_layout(app: &Rc<RefCell<AppState>>, resize: bool) {
     };
     {
         let s = app.borrow();
+        s.header.set_visible(!vertical);
+        s.controls.set_visible(vertical);
         s.rail.set_visible(vertical);
         s.rail.set_margin_bottom(if show_status { 28 } else { 0 });
         s.status.set_visible(show_status);
@@ -185,6 +206,7 @@ pub(crate) fn apply_layout(app: &Rc<RefCell<AppState>>, resize: bool) {
     }
     app.borrow().header.queue_draw();
     app.borrow().rail.queue_draw();
+    app.borrow().controls.queue_draw();
     app.borrow().status.queue_draw();
     if resize { terminal::resize_all(app); }
     app.borrow().queue_draw_all();
@@ -194,13 +216,65 @@ fn sync_overlay(app: &Rc<RefCell<AppState>>) {
     let (visible, pass, focus) = {
         let s = app.borrow();
         let active = !matches!(s.overlay, OverlayState::None);
-        (active || !s.toasts.is_empty(), !active, active)
+        let broadcast = s.is_split() && s.broadcast;
+        (active || !s.toasts.is_empty() || broadcast, !active, active)
     };
     let (canvas, root) = { let s = app.borrow(); (s.overlay_canvas.clone(), s.root_overlay.clone()) };
     canvas.set_visible(visible);
     root.set_overlay_pass_through(&canvas, pass);
     if focus { canvas.grab_focus(); }
     canvas.queue_draw();
+}
+
+pub(crate) fn kick_anim(app: &Rc<RefCell<AppState>>) {
+    if app.borrow().anim_running.replace(true) { return; }
+    let a = app.clone();
+    glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+        let (panes, drag_pending, toasts_active, toast_changed) = {
+            let mut s = a.borrow_mut();
+            let mut activated = false;
+            if let Some(d) = &mut s.drag_tab {
+                if !d.active && d.started.elapsed().as_secs_f64() >= 0.28 {
+                    d.active = true; activated = true;
+                }
+            }
+            let now = Instant::now();
+            let before = s.toasts.len();
+            s.toasts.retain(|t| t.expires > now);
+            let removed = before != s.toasts.len();
+            let toasts = s.toasts.iter().any(|t| t.started.elapsed().as_secs_f64() < 0.25 || t.expires.saturating_duration_since(now).as_secs_f64() < 0.28);
+            let drag_pending = s.drag_tab.as_ref().map(|d| !d.active).unwrap_or(false) || activated;
+            (s.tabs.clone(), drag_pending, toasts, removed)
+        };
+        let mut scrolled = false;
+        for pane in &panes { if terminal::tick_scroll(pane) { scrolled = true; } }
+        if drag_pending {
+            let s = a.borrow();
+            s.header.queue_draw();
+            s.rail.queue_draw();
+        }
+        if toasts_active || toast_changed {
+            let (canvas, visible) = { let s = a.borrow(); (s.overlay_canvas.clone(), s.overlay_canvas.is_visible()) };
+            if !visible { sync_overlay(&a); } else { canvas.queue_draw(); }
+        }
+        let busy = {
+            let s = a.borrow();
+            let scroll_busy = s.tabs.iter().any(|p| p.borrow().scroll_anim);
+            let pending = s.drag_tab.as_ref().map(|d| !d.active).unwrap_or(false);
+            let toasts = s.toasts.iter().any(|t| t.started.elapsed().as_secs_f64() < 0.25 || t.expires.saturating_duration_since(Instant::now()).as_secs_f64() < 0.28);
+            scroll_busy || pending || toasts || scrolled
+        };
+        if busy { glib::ControlFlow::Continue } else {
+            a.borrow().anim_running.set(false);
+            let wake = { let s = a.borrow(); s.toasts.iter().map(|t| (t.expires.saturating_duration_since(Instant::now()).as_secs_f64() - 0.28).max(0.0)).fold(f64::INFINITY, f64::min) };
+            if wake.is_finite() {
+                let delay = (wake.max(0.01) * 1000.0) as u64;
+                let a2 = a.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(delay.max(10)), move || { kick_anim(&a2); });
+            }
+            glib::ControlFlow::Break
+        }
+    });
 }
 
 pub fn start(app: &Rc<RefCell<AppState>>) {
@@ -213,33 +287,25 @@ pub fn start(app: &Rc<RefCell<AppState>>) {
     add_tab(app);
     focus_active(app);
     update_status(app);
+    sync_overlay(app);
 
     {
         let a = app.clone();
-        glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
-            let panes: Vec<_> = a.borrow().tabs.clone();
-            for pane in panes { terminal::tick_scroll(&pane); }
-            glib::ControlFlow::Continue
-        });
-    }
-    {
-        let a = app.clone();
-        glib::timeout_add_local(std::time::Duration::from_millis(110), move || {
-            let (hacker, rain, ticking) = {
-                let mut s = a.borrow_mut();
-                s.rain_tick = s.rain_tick.wrapping_add(1);
-                let sch = s.current_scheme();
-                (sch.is_hacker(), s.config.hacker_rain, true)
-            };
-            if ticking {
+        glib::timeout_add_local(std::time::Duration::from_millis(125), move || {
+            let hacker = { let s = a.borrow(); s.current_scheme().is_hacker() };
+            if hacker {
+                {
+                    let mut s = a.borrow_mut();
+                    s.rain_tick = s.rain_tick.wrapping_add(1);
+                }
                 let panes: Vec<_> = a.borrow().tabs.clone();
                 for pane in panes {
                     let mut p = pane.borrow_mut();
                     p.rain_tick = p.rain_tick.wrapping_add(1);
-                    if hacker { p.area.queue_draw(); }
+                    p.area.queue_draw();
                 }
-                if hacker { a.borrow().overlay_canvas.queue_draw(); }
-                let _ = rain;
+                let ov = a.borrow().overlay_canvas.clone();
+                if ov.is_visible() { ov.queue_draw(); }
             }
             glib::ControlFlow::Continue
         });
@@ -247,12 +313,23 @@ pub fn start(app: &Rc<RefCell<AppState>>) {
     {
         let a = app.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(530), move || {
-            let blink = a.borrow().config.cursor_blink;
+            let (blink, hacker) = { let s = a.borrow(); (s.config.cursor_blink, s.current_scheme().is_hacker()) };
             let panes: Vec<_> = a.borrow().tabs.clone();
             for pane in panes {
                 let mut p = pane.borrow_mut();
                 if blink {
-                    if p.has_focus { p.cursor_on = !p.cursor_on; p.area.queue_draw(); }
+                    if p.has_focus {
+                        p.cursor_on = !p.cursor_on;
+                        if hacker {
+                            p.area.queue_draw();
+                        } else {
+                            let (cx, cy, cw, ch) = {
+                                let g = p.grid.borrow();
+                                (p.pad_x + g.cursor_x as f64 * p.metrics.cw, p.pad_y + g.cursor_y as f64 * p.metrics.ch, p.metrics.cw, p.metrics.ch)
+                            };
+                            p.area.queue_draw_area((cx - 4.0) as i32, (cy - 2.0) as i32, (cw + 10.0).ceil() as i32, (ch + 10.0).ceil() as i32);
+                        }
+                    }
                 } else if !p.cursor_on { p.cursor_on = true; p.area.queue_draw(); }
             }
             glib::ControlFlow::Continue
@@ -265,7 +342,6 @@ pub fn start(app: &Rc<RefCell<AppState>>) {
             let now = Instant::now();
             let has_toasts = { let mut s = a.borrow_mut(); let before = s.toasts.len(); s.toasts.retain(|t| t.expires > now); before != s.toasts.len() };
             if has_toasts { sync_overlay(&a); }
-            else { let s = a.borrow(); if s.overlay_canvas.is_visible() { s.overlay_canvas.queue_draw(); } }
             glib::ControlFlow::Continue
         });
     }
@@ -289,7 +365,6 @@ pub fn update_status(app: &Rc<RefCell<AppState>>) {
     };
     *app.borrow().status_data.borrow_mut() = sd;
     app.borrow().status.queue_draw();
-    app.borrow().header.queue_draw();
 }
 
 pub fn add_tab(app: &Rc<RefCell<AppState>>) {
@@ -340,6 +415,12 @@ fn show_active(app: &Rc<RefCell<AppState>>) {
             let paned = gtk::Paned::new(Orientation::Horizontal);
             paned.set_hexpand(true);
             paned.set_vexpand(true);
+            paned.set_wide_handle(false);
+            paned.style_context().add_class("term-split");
+            let css = gtk::CssProvider::new();
+            if css.load_from_data(b"paned.term-split { background-color: transparent; } paned.term-split > separator { min-width: 2px; background-color: rgba(255,255,255,0.13); background-image: none; border: none; }").is_ok() {
+                paned.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            }
             let la = left.borrow().area.clone();
             let ra = right.borrow().area.clone();
             paned.pack1(&la, true, true);
@@ -393,6 +474,7 @@ fn request_close_tab(app: &Rc<RefCell<AppState>>, id: u64) {
     show_active(app);
     focus_active(app);
     terminal::resize_all(app);
+    sync_overlay(app);
 }
 
 fn close_other_tabs(app: &Rc<RefCell<AppState>>, keep_id: u64) {
@@ -411,6 +493,7 @@ fn close_other_tabs(app: &Rc<RefCell<AppState>>, keep_id: u64) {
     show_active(app);
     focus_active(app);
     terminal::resize_all(app);
+    sync_overlay(app);
 }
 
 pub fn toggle_split(app: &Rc<RefCell<AppState>>) {
@@ -423,6 +506,7 @@ pub fn toggle_split(app: &Rc<RefCell<AppState>>) {
         terminal::resize_all(app);
         refresh_tabs(app);
         focus_active(app);
+        sync_overlay(app);
         return;
     }
     if app.borrow().tabs.len() < 2 { add_tab(app); }
@@ -437,6 +521,7 @@ pub fn toggle_split(app: &Rc<RefCell<AppState>>) {
     terminal::resize_all(app);
     refresh_tabs(app);
     focus_active(app);
+    sync_overlay(app);
 }
 
 pub fn toggle_broadcast(app: &Rc<RefCell<AppState>>) {
@@ -448,6 +533,7 @@ pub fn toggle_broadcast(app: &Rc<RefCell<AppState>>) {
         (on, has)
     };
     if has_split { notify(app, if on { "Broadcast on" } else { "Broadcast off" }, "broadcast", "Ctrl+Shift+B · typed input goes to both panes"); }
+    else { sync_overlay(app); }
     refresh_tabs(app);
 }
 
@@ -514,6 +600,7 @@ pub(crate) fn open_fetch_extended(app: &Rc<RefCell<AppState>>) {
 pub fn notify(app: &Rc<RefCell<AppState>>, title: &str, detail: &str, kind: &str) {
     app.borrow_mut().notify(title, detail, kind);
     sync_overlay(app);
+    kick_anim(app);
 }
 
 pub fn show_paste_dialog(app: &Rc<RefCell<AppState>>, lines: usize) {
@@ -552,9 +639,14 @@ fn show_close_window_alert(app: &Rc<RefCell<AppState>>, tabs: usize, split: bool
 }
 
 fn close_overlay(app: &Rc<RefCell<AppState>>) {
+    let was_picker = matches!(app.borrow().overlay, OverlayState::IconPicker { .. });
     app.borrow_mut().overlay = OverlayState::None;
     sync_overlay(app);
     focus_active(app);
+    if was_picker && app.borrow().reopen_settings {
+        app.borrow_mut().reopen_settings = false;
+        if let Some(w) = app.borrow().settings_window.clone() { w.window.show(); w.window.present(); }
+    }
 }
 
 fn redraw_settings(app: &Rc<RefCell<AppState>>) {
@@ -587,16 +679,24 @@ fn header_layout(cr: &cairo::Context, app: &AppState, width: f64) -> HeaderLayou
     let mut tabs = Vec::new();
     if !vertical {
         let mut x = 49.0;
-        for pane in &app.tabs {
+        let n = app.tabs.len();
+        let avail = (width - 396.0 - 49.0).max(120.0);
+        let ideals: Vec<f64> = app.tabs.iter().map(|pane| {
             let p = pane.borrow();
             let active = p.id == app.active_id;
-            let mut label = if app.config.tab_show_icons {
-                format!("{} {}", app.tab_icon(p.id), p.title)
-            } else { p.title.clone() };
-            if label.is_empty() { label = "Shell".into(); }
-            let tw = mono_width(cr, &app.font_family, &label, 12.5, if active { 600 } else { 400 });
+            let title = if p.title.is_empty() { "Shell".to_owned() } else { p.title.clone() };
+            let tw = mono_width(cr, &app.font_family, &title, 12.5, if active { 600 } else { 400 });
             let pad = if active { 12.0 } else { 10.0 };
-            let w = pad + 7.0 + 7.0 + tw + if active { 7.0 + 12.0 } else { 0.0 } + pad;
+            let icon_w = if app.config.tab_show_icons { 20.0 } else { 0.0 };
+            pad + icon_w + tw + if active { 10.0 + 12.0 } else { 0.0 } + pad
+        }).collect();
+        let total: f64 = ideals.iter().sum::<f64>() + if n > 1 { 4.0 * (n as f64 - 1.0) } else { 0.0 };
+        let cap = if total > avail && n > 0 { ((avail - if n > 1 { 4.0 * (n as f64 - 1.0) } else { 0.0 }) / n as f64).max(72.0) } else { f64::INFINITY };
+        for (pane, ideal) in app.tabs.iter().zip(ideals.iter()) {
+            let p = pane.borrow();
+            let active = p.id == app.active_id;
+            let pad = if active { 12.0 } else { 10.0 };
+            let w = ideal.min(cap);
             let close = if active { Some((x + w - pad - 12.0, 18.0, 12.0, 12.0)) } else { None };
             tabs.push(TabRect { id: p.id, x, y: 7.0, w, h: 34.0, close });
             x += w + 4.0;
@@ -649,33 +749,38 @@ fn draw_header(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     let vertical = app.config.tab_position == "vertical";
     if !vertical {
         brand_mark(cr, layout.brand.0, layout.brand.1, layout.brand.2, ch, 1.0);
-        for (i, tab) in layout.tabs.iter().enumerate() {
+        for tab in layout.tabs.iter() {
             let pane = match app.tab_by_id(tab.id) { Some(p) => p, None => continue };
             let p = pane.borrow();
             let active = tab.id == app.active_id;
+            let dragging = app.drag_tab.as_ref().map(|d| d.active && d.id == tab.id).unwrap_or(false);
             if active {
+                if dragging {
+                    fill_round(cr, tab.x + 2.0, tab.y + 4.0, tab.w, tab.h, 10.0, Rgb::hex(0x000000), 0.28);
+                }
                 let (f, a) = (ch.tab_active_fill, if ch.light { 0.98 } else { 1.0 });
                 fill_round(cr, tab.x, tab.y, tab.w, tab.h, 10.0, f, a);
-                stroke_round(cr, tab.x + 0.5, tab.y + 0.5, tab.w - 1.0, tab.h - 1.0, 10.0, ch.tab_active_stroke.0, ch.tab_active_stroke.1, 1.0);
+                stroke_round(cr, tab.x + 0.5, tab.y + 0.5, tab.w - 1.0, tab.h - 1.0, 10.0, if dragging { sch.accent } else { ch.tab_active_stroke.0 }, if dragging { 0.85 } else { ch.tab_active_stroke.1 }, if dragging { 1.5 } else { 1.0 });
             }
             let pad = if active { 12.0 } else { 10.0 };
-            let dot_color = if active { ch.tab_dot_inactive } else {
-                if i % 2 == 0 { sch.palette[(i + 1) % 8] } else { sch.palette[(i + 3) % 8] }
-            };
-            let (dr, dg, db) = dot_color.f();
-            cr.set_source_rgba(dr, dg, db, if active { 1.0 } else { 0.85 });
-            cr.arc(tab.x + pad + 3.5, tab.y + 17.0, 3.5, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill(); cr.new_path();
             let text_color = if active { ch.tab_active_text } else { ch.tab_inactive_text };
-            let label = if app.config.tab_show_icons { format!("{} {}", app.tab_icon(p.id), p.title) } else { p.title.clone() };
-            let tx = tab.x + pad + 14.0;
+            let mut tx = tab.x + pad;
+            if app.config.tab_show_icons {
+                let icon = app.tab_icon(p.id);
+                draw_tab_icon(cr, &icon, tab.x + pad, tab.y + 10.0, 14.0, if active { sch.accent } else { ch.tab_inactive_text }, if active { 0.95 } else { 0.85 });
+                tx += 20.0;
+            }
+            let right_reserve = pad + if active { 22.0 } else { 0.0 };
+            let max_tw = (tab.x + tab.w - right_reserve - tx).max(12.0);
+            let title = if p.title.is_empty() { "Shell".to_owned() } else { p.title.clone() };
             if app.editing_tab == Some(tab.id) {
                 fill_round(cr, tab.x + 2.0, tab.y + 2.0, tab.w - 4.0, tab.h - 4.0, 8.0, if ch.light { Rgb::hex(0xFFFFFF) } else { sch.panel }, 1.0);
                 stroke_round(cr, tab.x + 2.5, tab.y + 2.5, tab.w - 5.0, tab.h - 5.0, 8.0, sch.accent, 0.9, 1.0);
-                let edit = format!("{}▏", app.edit_text);
-                text_mono(cr, &app.font_family, tx, 14.0, &edit, 12.5, 500, ch.ink, 1.0, "left");
+                let edit = truncate_mono(cr, &app.font_family, &format!("{}▏", app.edit_text), 12.5, 500, (tab.w - 16.0).max(20.0));
+                text_mono_vcenter(cr, &app.font_family, tab.x + 10.0, tab.y + tab.h * 0.5, &edit, 12.5, 500, ch.ink, 1.0, "left");
             } else {
-                text_mono(cr, &app.font_family, tx, 14.0, &label, 12.5, if active { 600 } else { 400 }, text_color, 1.0, "left");
+                let label = truncate_mono(cr, &app.font_family, &title, 12.5, if active { 600 } else { 400 }, max_tw);
+                text_mono_vcenter(cr, &app.font_family, tx, tab.y + tab.h * 0.5, &label, 12.5, if active { 600 } else { 400 }, text_color, 1.0, "left");
             }
             if let Some(cl) = tab.close {
                 draw_icon(cr, "x", cl.0, cl.1, cl.2, if ch.light { Rgb::hex(0x525A67) } else { ch.dim }, 0.9);
@@ -691,26 +796,67 @@ fn draw_header(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     if app.is_split() {
         fill_round(cr, layout.split.0, layout.split.1, layout.split.2, layout.split.3, 9.0, if ch.light { Rgb::hex(0xFFFFFF) } else { Rgb::hex(0xFFFFFF) }, if ch.light { 0.62 } else { 0.10 });
     }
-    draw_icon(cr, "columns-2", layout.split.0 + 7.0, layout.split.1 + 7.0, 16.0, icon, 0.95);
+    draw_icon(cr, "columns-2", layout.split.0 + 7.0, layout.split.1 + 7.0, 16.0, if app.is_split() { sch.accent } else { icon }, 0.95);
     {
         let s = layout.stepper;
         fill_round(cr, s.0, s.1, s.2, s.3, 9.0, ch.stepper_fill.0, ch.stepper_fill.1);
         stroke_round(cr, s.0 + 0.5, s.1 + 0.5, s.2 - 1.0, s.3 - 1.0, 9.0, ch.stepper_stroke.0, ch.stepper_stroke.1, 1.0);
         draw_icon(cr, "minus", s.0 + 7.0, s.1 + 8.5, 13.0, icon, 0.9);
-        text_mono(cr, &app.font_family, s.0 + s.2 * 0.5, s.1 + 8.0, &format!("{} px", app.config.font_size), 11.5, 400, icon, 1.0, "center");
+        text_mono_vcenter(cr, &app.font_family, s.0 + s.2 * 0.5, s.1 + s.3 * 0.5, &format!("{} px", app.config.font_size), 11.5, 500, icon, 1.0, "center");
         draw_icon(cr, "plus", s.0 + s.2 - 20.0, s.1 + 8.5, 13.0, icon, 0.9);
     }
-    text_ui(cr, layout.clear.0 + 27.0, layout.clear.1 + 8.0, "Clear", 12.5, 500, icon, 1.0, "center");
+    text_ui_vcenter(cr, layout.clear.0 + 27.0, layout.clear.1 + 15.0, "Clear", 12.5, 500, icon, 1.0, "center");
     draw_icon(cr, "more-horizontal", layout.overflow.0 + 7.0, layout.overflow.1 + 7.0, 16.0, icon, 0.95);
 
     let c = layout.controls;
-    fill_round(cr, c.0, c.1, c.2, c.3, 11.0, ch.control_fill.0, ch.control_fill.1);
-    stroke_round(cr, c.0 + 0.5, c.1 + 0.5, c.2 - 1.0, c.3 - 1.0, 11.0, ch.control_stroke.0, ch.control_stroke.1, 1.0);
-    draw_icon(cr, "minus", c.0 + 12.5, c.1 + 8.5, 15.0, ch.control_icon, 0.95);
-    draw_icon(cr, "maximize-2", c.0 + 40.5, c.1 + 8.5, 15.0, ch.control_icon, 0.95);
-    draw_icon(cr, "x", c.0 + 68.5, c.1 + 8.5, 15.0, ch.control_icon, 0.95);
+    draw_window_controls(cr, c.0, c.1, c.2, c.3, ch);
     let _ = &sch;
 }
+
+fn draw_window_controls(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, ch: &crate::theme::Chrome) {
+    fill_round(cr, x, y, w, h, 11.0, ch.control_fill.0, ch.control_fill.1);
+    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 11.0, ch.control_stroke.0, ch.control_stroke.1, 1.0);
+    draw_icon(cr, "minus", x + 12.5, y + 8.5, 15.0, ch.control_icon, 0.95);
+    draw_icon(cr, "maximize-2", x + 40.5, y + 8.5, 15.0, ch.control_icon, 0.95);
+    draw_icon(cr, "x", x + 68.5, y + 8.5, 15.0, ch.control_icon, 0.95);
+}
+
+fn setup_controls(app: &Rc<RefCell<AppState>>) {
+    {
+        let a = app.clone();
+        app.borrow().controls.connect_draw(move |w, cr| {
+            let s = a.borrow();
+            let sch = s.current_scheme();
+            draw_window_controls(cr, 4.0, 2.0, 100.0, 32.0, &sch.chrome);
+            let _ = w;
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let a = app.clone();
+        app.borrow().controls.connect_button_press_event(move |_, ev| {
+            let (x, y) = ev.position();
+            if ev.button() == 1 && x >= 4.0 && x <= 104.0 && y >= 2.0 && y <= 34.0 {
+                let third = (x - 4.0) / (100.0 / 3.0);
+                let win = a.borrow().window.clone();
+                if third < 1.0 { win.iconify(); }
+                else if third < 2.0 { if win.is_maximized() { win.unmaximize(); } else { win.maximize(); } }
+                else { win.close(); }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let a = app.clone();
+        app.borrow().controls.connect_button_release_event(move |_, _| {
+            let win = a.borrow().window.clone();
+            let _ = win;
+            glib::Propagation::Proceed
+        });
+    }
+}
+
 
 fn setup_header(app: &Rc<RefCell<AppState>>) {
     {
@@ -736,7 +882,7 @@ fn setup_header(app: &Rc<RefCell<AppState>>) {
                     if hit((tab.x, tab.y, tab.w, tab.h), x, y) {
                         let title = a.borrow().tab_by_id(tab.id).map(|p| p.borrow().title.clone()).unwrap_or_default();
                         let mut s = a.borrow_mut();
-                        s.editing_tab = Some(tab.id); s.edit_text = title;
+                        s.editing_tab = Some(tab.id); s.edit_text = title; s.drag_tab = None;
                         drop(s);
                         w.grab_focus(); w.queue_draw();
                         return glib::Propagation::Stop;
@@ -766,6 +912,7 @@ fn setup_header(app: &Rc<RefCell<AppState>>) {
                     }
                     if hit((tab.x, tab.y, tab.w, tab.h), x, y) {
                         select_tab(&a, tab.id);
+                        start_tab_drag(&a, tab.id, false, x, y);
                         return glib::Propagation::Stop;
                     }
                 }
@@ -814,6 +961,89 @@ fn setup_header(app: &Rc<RefCell<AppState>>) {
             if handle_rename_key(&a, ev) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         });
     }
+    {
+        let a = app.clone();
+        app.borrow().header.connect_motion_notify_event(move |_, ev| {
+            let (x, y) = ev.position();
+            update_tab_drag(&a, x, y);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let a = app.clone();
+        app.borrow().header.connect_button_release_event(move |_, _| {
+            end_tab_drag(&a);
+            glib::Propagation::Stop
+        });
+    }
+}
+
+fn start_tab_drag(app: &Rc<RefCell<AppState>>, id: u64, vertical: bool, x: f64, y: f64) {
+    app.borrow_mut().drag_tab = Some(TabDrag {
+        id, vertical, start_x: x, start_y: y, x, y, started: Instant::now(), active: false,
+    });
+    kick_anim(app);
+}
+
+fn update_tab_drag(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
+    let Some((id, vertical, sx, sy, started, was_active)) = ({
+        let s = app.borrow();
+        s.drag_tab.as_ref().map(|d| (d.id, d.vertical, d.start_x, d.start_y, d.started, d.active))
+    }) else { return };
+    let dist = ((x - sx).powi(2) + (y - sy).powi(2)).sqrt();
+    let mut active = was_active;
+    if !active {
+        if started.elapsed().as_secs_f64() >= 0.28 && dist < 16.0 {
+            active = true;
+        } else if dist > 14.0 {
+            app.borrow_mut().drag_tab = None;
+            app.borrow().header.queue_draw();
+            app.borrow().rail.queue_draw();
+            return;
+        }
+    }
+    if active {
+        let target = if vertical {
+            let s = app.borrow();
+            let layout = rail_layout(&s, f64::from(s.rail.allocated_height()));
+            let len = s.tabs.len();
+            let t = layout.tabs.iter().position(|tab| y < tab.y + tab.h * 0.5).unwrap_or(layout.tabs.len().saturating_sub(1));
+            t.min(len.saturating_sub(1))
+        } else {
+            let Some((_surf, cr)) = temp_cr() else { return };
+            let s = app.borrow();
+            let layout = header_layout(&cr, &s, f64::from(s.header.allocated_width()));
+            let len = s.tabs.len();
+            let t = layout.tabs.iter().position(|tab| x < tab.x + tab.w * 0.5).unwrap_or(layout.tabs.len().saturating_sub(1));
+            t.min(len.saturating_sub(1))
+        };
+        let mut changed = false;
+        {
+            let mut s = app.borrow_mut();
+            if let Some(cur) = s.tabs.iter().position(|t| t.borrow().id == id) {
+                let tgt = target.min(s.tabs.len().saturating_sub(1));
+                if cur != tgt {
+                    let item = s.tabs.remove(cur);
+                    s.tabs.insert(tgt, item);
+                    changed = true;
+                }
+            }
+            if let Some(d) = &mut s.drag_tab { d.active = true; d.x = x; d.y = y; }
+        }
+        if changed { refresh_tabs(app); }
+        else { app.borrow().header.queue_draw(); app.borrow().rail.queue_draw(); }
+    } else {
+        if let Some(d) = &mut app.borrow_mut().drag_tab { d.x = x; d.y = y; }
+    }
+}
+
+fn end_tab_drag(app: &Rc<RefCell<AppState>>) {
+    let was_active = app.borrow_mut().drag_tab.take().map(|d| d.active).unwrap_or(false);
+    if was_active {
+        refresh_tabs(app);
+    }
+    app.borrow().header.queue_draw();
+    app.borrow().rail.queue_draw();
 }
 
 fn handle_rename_key(app: &Rc<RefCell<AppState>>, ev: &gdk::EventKey) -> bool {
@@ -848,34 +1078,85 @@ fn commit_rename(app: &Rc<RefCell<AppState>>) {
     focus_active(app);
 }
 
+struct RailTab {
+    id: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    close: Option<(f64, f64, f64, f64)>,
+}
+
 struct RailLayout {
-    tabs: Vec<(u64, f64, f64, f64, f64, Option<(f64, f64, f64, f64)>)>,
+    tabs: Vec<RailTab>,
     new_tab: (f64, f64, f64, f64),
     split: (f64, f64, f64, f64),
+    refresh: (f64, f64, f64, f64),
+    clear: (f64, f64, f64, f64),
+    overflow: (f64, f64, f64, f64),
     settings: (f64, f64, f64, f64),
+    stepper: (f64, f64, f64, f64),
 }
 
 fn rail_layout(app: &AppState, height: f64) -> RailLayout {
+    let footer_h = 28.0;
+    let settings = (12.0, height - footer_h - 24.0, 212.0, 30.0);
+    let overflow = (12.0, settings.1 - 34.0, 212.0, 30.0);
+    let clear = (12.0, overflow.1 - 34.0, 212.0, 30.0);
+    let refresh = (12.0, clear.1 - 34.0, 212.0, 30.0);
+    let split = (12.0, refresh.1 - 34.0, 212.0, 30.0);
+    let new_tab = (12.0, split.1 - 40.0, 212.0, 36.0);
+    let stepper = (12.0, new_tab.1 - 38.0, 212.0, 32.0);
+    let tabs_start = 80.0;
+    let tabs_limit = (stepper.1 - 12.0).max(tabs_start + 42.0);
+    let max_tabs = (((tabs_limit - tabs_start) / 42.0).floor() as usize).max(1);
     let mut tabs = Vec::new();
-    let mut y = 80.0;
-    for pane in &app.tabs {
+    let mut y = tabs_start;
+    for (i, pane) in app.tabs.iter().enumerate() {
+        if i >= max_tabs { break; }
         let p = pane.borrow();
         let active = p.id == app.active_id;
         let close = if active { Some((12.0 + 212.0 - 10.0 - 12.0, y + 14.0, 12.0, 12.0)) } else { None };
-        tabs.push((p.id, 12.0, y, 212.0, 40.0, close));
+        tabs.push(RailTab { id: p.id, x: 12.0, y, w: 212.0, h: 40.0, close });
         y += 42.0;
     }
-    RailLayout {
-        tabs,
-        new_tab: (12.0, height - 144.0, 212.0, 38.0),
-        split: (12.0, height - 98.0, 212.0, 32.0),
-        settings: (12.0, height - 64.0, 212.0, 32.0),
+    RailLayout { tabs, new_tab, split, refresh, clear, overflow, settings, stepper }
+}
+
+fn top_left_round_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w).min(h);
+    cr.move_to(x + r, y);
+    cr.line_to(x + w, y);
+    cr.line_to(x + w, y + h);
+    cr.line_to(x, y + h);
+    cr.line_to(x, y + r);
+    cr.arc(x + r, y + r, r, std::f64::consts::PI, std::f64::consts::PI * 1.5);
+    cr.close_path();
+}
+
+fn rail_action(cr: &cairo::Context, app: &AppState, r: (f64, f64, f64, f64), icon: &str, label: &str, shortcut: &str, accent: bool) {
+    let sch = app.current_scheme();
+    let ch = &sch.chrome;
+    let (x, y, w, h) = r;
+    if accent {
+        fill_round(cr, x, y, w, h, 10.0, ch.control_fill.0, ch.control_fill.1);
+        stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 10.0, if ch.light { Rgb::hex(0xFFFFFF) } else { ch.control_stroke.0 }, if ch.light { 0.95 } else { ch.control_stroke.1 }, 1.0);
+        draw_icon(cr, icon, x + 12.0, y + (h - 16.0) * 0.5, 16.0, sch.accent, 0.95);
+    } else {
+        draw_icon(cr, icon, x + 12.0, y + (h - 16.0) * 0.5, 16.0, ch.icon, 0.82);
+    }
+    text_ui_vcenter(cr, x + 36.0, y + h * 0.5, label, 12.5, if accent { 600 } else { 500 }, ch.icon, if accent { 1.0 } else { 0.9 }, "left");
+    if !shortcut.is_empty() {
+        text_mono_vcenter(cr, &app.font_family, x + w - 12.0, y + h * 0.5, shortcut, 9.8, 400, ch.dim, 0.85, "right");
     }
 }
 
 fn draw_rail(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     let sch = app.current_scheme();
     let ch = &sch.chrome;
+    cr.save().ok();
+    top_left_round_path(cr, 0.0, 0.0, width, height, 18.0);
+    cr.clip();
     let (fill, fa) = ch.title_fill;
     let (r, g, b) = fill.f();
     let grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
@@ -885,42 +1166,51 @@ fn draw_rail(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     cr.rectangle(0.0, 0.0, width, height);
     let _ = cr.fill(); cr.new_path();
     { let (c, a) = ch.hairline; cfg_rgb(cr, width - 1.0, 0.0, 1.0, height, c, a); }
-    brand_mark(cr, 18.0, 20.0, 22.0, ch, 1.0);
-    text_ui(cr, 50.0, 16.0, "Tabs", 15.0, 600, ch.ink, 1.0, "left");
+    brand_mark(cr, 18.0, 16.0, 22.0, ch, 1.0);
+    text_ui_vcenter(cr, 50.0, 27.0, "Tabs", 15.0, 600, ch.ink, 1.0, "left");
     let count = app.tabs.len();
-    fill_round(cr, 196.0, 18.0, 24.0, 20.0, 6.0, if ch.light { Rgb::hex(0xFFFFFF) } else { Rgb::hex(0xFFFFFF) }, if ch.light { 0.55 } else { 0.10 });
-    text_mono(cr, &app.font_family, 208.0, 22.0, &count.to_string(), 11.0, 500, ch.dim, 1.0, "center");
-    text_ui(cr, 18.0, 60.0, "OPEN TABS", 10.0, 600, Rgb::hex(if ch.light { 0x6B7280 } else { 0x8FA0B5 }), 1.0, "left");
+    fill_round(cr, 196.0, 18.0, 24.0, 20.0, 6.0, Rgb::hex(0xFFFFFF), if ch.light { 0.55 } else { 0.10 });
+    text_mono_vcenter(cr, &app.font_family, 208.0, 28.0, &count.to_string(), 11.0, 500, ch.dim, 1.0, "center");
+    text_ui_vcenter(cr, 18.0, 65.0, "OPEN TABS", 10.0, 600, Rgb::hex(if ch.light { 0x6B7280 } else { 0x8FA0B5 }), 1.0, "left");
     let layout = rail_layout(app, height);
-    for (id, x, y, w, h, close) in &layout.tabs {
-        let Some(pane) = app.tab_by_id(*id) else { continue };
+    for tab in &layout.tabs {
+        let Some(pane) = app.tab_by_id(tab.id) else { continue };
         let p = pane.borrow();
-        let active = *id == app.active_id;
+        let active = tab.id == app.active_id;
+        let dragging = app.drag_tab.as_ref().map(|d| d.active && d.id == tab.id).unwrap_or(false);
         if active {
-            fill_round(cr, *x, *y, *w, *h, 10.0, ch.tab_active_fill, if ch.light { 0.98 } else { 1.0 });
-            stroke_round(cr, *x + 0.5, *y + 0.5, *w - 1.0, *h - 1.0, 10.0, ch.tab_active_stroke.0, ch.tab_active_stroke.1, 1.0);
+            if dragging { fill_round(cr, tab.x + 2.0, tab.y + 4.0, tab.w, tab.h, 10.0, Rgb::hex(0x000000), 0.22); }
+            fill_round(cr, tab.x, tab.y, tab.w, tab.h, 10.0, ch.tab_active_fill, if ch.light { 0.98 } else { 1.0 });
+            stroke_round(cr, tab.x + 0.5, tab.y + 0.5, tab.w - 1.0, tab.h - 1.0, 10.0, if dragging { sch.accent } else { ch.tab_active_stroke.0 }, if dragging { 0.85 } else { ch.tab_active_stroke.1 }, if dragging { 1.5 } else { 1.0 });
         }
         let text_color = if active { ch.tab_active_text } else { ch.tab_inactive_text };
-        text_ui(cr, x + 10.0, y + 11.0, &app.tab_icon(*id), 14.0, 400, text_color, 1.0, "left");
-        let title = if app.editing_tab == Some(*id) { format!("{}▏", app.edit_text) } else { p.title.clone() };
-        text_mono(cr, &app.font_family, x + 34.0, y + 12.0, &title, 12.5, if active { 600 } else { 400 }, text_color, 1.0, "left");
-        if let Some(cl) = close {
+        let icon = app.tab_icon(tab.id);
+        if app.config.tab_show_icons {
+            draw_tab_icon(cr, &icon, tab.x + 10.0, tab.y + 12.5, 15.0, if active { sch.accent } else { text_color }, if active { 0.95 } else { 0.85 });
+        }
+        let tx = tab.x + if app.config.tab_show_icons { 34.0 } else { 12.0 };
+        let max_tw = (tab.x + tab.w - if active { 34.0 } else { 12.0 } - tx).max(16.0);
+        let title = if app.editing_tab == Some(tab.id) { format!("{}▏", app.edit_text) } else { p.title.clone() };
+        let title = truncate_mono(cr, &app.font_family, &title, 12.5, if active { 600 } else { 400 }, max_tw);
+        text_mono_vcenter(cr, &app.font_family, tx, tab.y + tab.h * 0.5, &title, 12.5, if active { 600 } else { 400 }, text_color, 1.0, "left");
+        if let Some(cl) = tab.close {
             draw_icon(cr, "x", cl.0, cl.1, cl.2, if ch.light { Rgb::hex(0x525A67) } else { ch.dim }, 0.9);
         }
     }
-    // Bottom actions
-    let nt = layout.new_tab;
-    fill_round(cr, nt.0, nt.1, nt.2, nt.3, 10.0, ch.control_fill.0, ch.control_fill.1);
-    stroke_round(cr, nt.0 + 0.5, nt.1 + 0.5, nt.2 - 1.0, nt.3 - 1.0, 10.0, ch.control_stroke.0, ch.control_stroke.1, 1.0);
-    draw_icon(cr, "plus", nt.0 + 12.0, nt.1 + 11.0, 16.0, ch.icon, 0.95);
-    text_ui(cr, nt.0 + 36.0, nt.1 + 11.0, "New tab", 13.0, 500, ch.icon, 0.95, "left");
-    let sp = layout.split;
-    draw_icon(cr, "columns-2", sp.0 + 12.0, sp.1 + 8.0, 16.0, ch.icon, 0.9);
-    text_ui(cr, sp.0 + 36.0, sp.1 + 8.0, "Split screen", 13.0, 500, ch.icon, 0.9, "left");
-    let se = layout.settings;
-    draw_icon(cr, "sliders-horizontal", se.0 + 12.0, se.1 + 8.0, 16.0, ch.icon, 0.9);
-    text_ui(cr, se.0 + 36.0, se.1 + 8.0, "Settings", 13.0, 500, ch.icon, 0.9, "left");
-    text_mono(cr, &app.font_family, 18.0, height - 22.0, "FinnOS Terminal 1.1.0", 10.5, 400, ch.dim, 0.8, "left");
+    rail_action(cr, app, layout.new_tab, "plus", "New tab", "Ctrl+Shift+T", true);
+    rail_action(cr, app, layout.split, "columns-2", "Split screen", "Ctrl+Shift+D", false);
+    rail_action(cr, app, layout.refresh, "refresh-cw", "Refresh fetch", "F5", false);
+    rail_action(cr, app, layout.clear, "x", "Clear terminal", "Ctrl+Shift+K", false);
+    rail_action(cr, app, layout.overflow, "more-horizontal", "More actions", "", false);
+    rail_action(cr, app, layout.settings, "sliders-horizontal", "Settings", "Ctrl+,", false);
+    let st = layout.stepper;
+    fill_round(cr, st.0, st.1, st.2, st.3, 9.0, ch.stepper_fill.0, ch.stepper_fill.1);
+    stroke_round(cr, st.0 + 0.5, st.1 + 0.5, st.2 - 1.0, st.3 - 1.0, 9.0, ch.stepper_stroke.0, ch.stepper_stroke.1, 1.0);
+    draw_icon(cr, "minus", st.0 + 10.0, st.1 + 9.5, 13.0, ch.icon, 0.9);
+    text_mono_vcenter(cr, &app.font_family, st.0 + st.2 * 0.5, st.1 + st.3 * 0.5, &format!("{} px", app.config.font_size), 11.5, 500, ch.icon, 1.0, "center");
+    draw_icon(cr, "plus", st.0 + st.2 - 23.0, st.1 + 9.5, 13.0, ch.icon, 0.9);
+    text_mono_vcenter(cr, &app.font_family, 18.0, height - 13.0, "FinnOS Terminal 1.1.0", 10.5, 400, ch.dim, 0.75, "left");
+    cr.restore().ok();
 }
 
 fn setup_rail(app: &Rc<RefCell<AppState>>) {
@@ -937,48 +1227,82 @@ fn setup_rail(app: &Rc<RefCell<AppState>>) {
     {
         let a = app.clone();
         app.borrow().rail.connect_button_press_event(move |w, ev| {
-            let width = f64::from(w.allocated_width());
             let height = f64::from(w.allocated_height());
             let (x, y) = ev.position();
             let button = ev.button();
             let layout = { let s = a.borrow(); rail_layout(&s, height) };
             if button == 1 && ev.event_type() == gdk::EventType::DoubleButtonPress {
-                for (id, tx, ty, tw, th, _) in &layout.tabs {
-                    if hit((*tx, *ty, *tw, *th), x, y) {
-                        let title = a.borrow().tab_by_id(*id).map(|p| p.borrow().title.clone()).unwrap_or_default();
-                        { let mut s = a.borrow_mut(); s.editing_tab = Some(*id); s.edit_text = title; }
+                for tab in &layout.tabs {
+                    if hit((tab.x, tab.y, tab.w, tab.h), x, y) {
+                        let title = a.borrow().tab_by_id(tab.id).map(|p| p.borrow().title.clone()).unwrap_or_default();
+                        { let mut s = a.borrow_mut(); s.editing_tab = Some(tab.id); s.edit_text = title; s.drag_tab = None; }
                         w.grab_focus(); w.queue_draw();
                         return glib::Propagation::Stop;
                     }
                 }
             }
             if button == 3 {
-                for (id, tx, ty, tw, th, _) in &layout.tabs {
-                    if hit((*tx, *ty, *tw, *th), x, y) { show_tab_menu(&a, *id, *tx, *ty + *th + 4.0); return glib::Propagation::Stop; }
+                for tab in &layout.tabs {
+                    if hit((tab.x, tab.y, tab.w, tab.h), x, y) { show_tab_menu(&a, tab.id, tab.x, tab.y + tab.h + 4.0); return glib::Propagation::Stop; }
                 }
             }
             if button == 2 {
-                for (id, tx, ty, tw, th, _) in &layout.tabs {
-                    if hit((*tx, *ty, *tw, *th), x, y) { request_close_tab(&a, *id); return glib::Propagation::Stop; }
+                for tab in &layout.tabs {
+                    if hit((tab.x, tab.y, tab.w, tab.h), x, y) { request_close_tab(&a, tab.id); return glib::Propagation::Stop; }
                 }
             }
             if button == 1 {
-                for (id, tx, ty, tw, th, close) in &layout.tabs {
-                    if let Some(cl) = close { if hit(*cl, x, y) { request_close_tab(&a, *id); return glib::Propagation::Stop; } }
-                    if hit((*tx, *ty, *tw, *th), x, y) { select_tab(&a, *id); return glib::Propagation::Stop; }
+                for tab in &layout.tabs {
+                    if let Some(cl) = tab.close { if hit(cl, x, y) { request_close_tab(&a, tab.id); return glib::Propagation::Stop; } }
+                    if hit((tab.x, tab.y, tab.w, tab.h), x, y) {
+                        select_tab(&a, tab.id);
+                        start_tab_drag(&a, tab.id, true, x, y);
+                        return glib::Propagation::Stop;
+                    }
                 }
                 if hit(layout.new_tab, x, y) { add_tab(&a); return glib::Propagation::Stop; }
                 if hit(layout.split, x, y) { toggle_split(&a); return glib::Propagation::Stop; }
-                if hit(layout.settings, x, y) { crate::settings::open_settings(&a.clone()); return glib::Propagation::Stop; }
+                if hit(layout.refresh, x, y) { refresh_fetch(&a); return glib::Propagation::Stop; }
+                if hit(layout.clear, x, y) {
+                    let active = a.borrow().active_pane();
+                    if let Some(p) = active { terminal::clear_screen(&a, &p); }
+                    return glib::Propagation::Stop;
+                }
+                if hit(layout.overflow, x, y) {
+                    let ww = f64::from(a.borrow().window.allocated_width()).max(1120.0);
+                    show_overflow_menu(&a, 520.0f64.min(ww - 16.0), (height - 330.0).max(52.0));
+                    return glib::Propagation::Stop;
+                }
+                if hit(layout.settings, x, y) { open_settings(&a); return glib::Propagation::Stop; }
+                if hit(layout.stepper, x, y) {
+                    zoom_font(&a, if x < layout.stepper.0 + layout.stepper.2 * 0.5 { -1 } else { 1 });
+                    return glib::Propagation::Stop;
+                }
                 if x < 48.0 && y < 48.0 { show_main_menu(&a, 12.0, 52.0); return glib::Propagation::Stop; }
                 if a.borrow().editing_tab.is_some() { commit_rename(&a); return glib::Propagation::Stop; }
-                let win = a.borrow().window.clone();
-                let (rx, ry) = ev.root();
-                win.begin_move_drag(1, rx as i32, ry as i32, ev.time());
+                if y < 48.0 {
+                    let win = a.borrow().window.clone();
+                    let (rx, ry) = ev.root();
+                    win.begin_move_drag(1, rx as i32, ry as i32, ev.time());
+                }
                 return glib::Propagation::Stop;
             }
-            let _ = width;
             glib::Propagation::Proceed
+        });
+    }
+    {
+        let a = app.clone();
+        app.borrow().rail.connect_motion_notify_event(move |_, ev| {
+            let (x, y) = ev.position();
+            update_tab_drag(&a, x, y);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let a = app.clone();
+        app.borrow().rail.connect_button_release_event(move |_, _| {
+            end_tab_drag(&a);
+            glib::Propagation::Stop
         });
     }
     {
@@ -1004,16 +1328,16 @@ fn draw_status(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     let label_size = 10.5;
     let gap = 14.0;
     let draw_pair = |cr: &cairo::Context, x: &mut f64, label: &str, value: &str, vcolor: Rgb| {
-        text_mono(cr, &app.font_family, *x, 7.5, label, label_size, 400, ch.status_label, 1.0, "left");
+        text_mono_vcenter(cr, &app.font_family, *x, cy, label, label_size, 400, ch.status_label, 1.0, "left");
         *x += mono_width(cr, &app.font_family, label, label_size, 400) + 5.0;
-        text_mono(cr, &app.font_family, *x, 7.5, value, label_size, 500, vcolor, 1.0, "left");
+        text_mono_vcenter(cr, &app.font_family, *x, cy, value, label_size, 500, vcolor, 1.0, "left");
         *x += mono_width(cr, &app.font_family, value, label_size, 500) + gap;
     };
     if app.config.status_cpu {
-        text_mono(cr, &app.font_family, x, 7.5, "CPU", label_size, 400, ch.status_label, 1.0, "left");
+        text_mono_vcenter(cr, &app.font_family, x, cy, "CPU", label_size, 400, ch.status_label, 1.0, "left");
         x += mono_width(cr, &app.font_family, "CPU", label_size, 400) + 5.0;
         let cv = format!("{:.0}%", sd.cpu);
-        text_mono(cr, &app.font_family, x, 7.5, &cv, label_size, 500, ch.status_value, 1.0, "left");
+        text_mono_vcenter(cr, &app.font_family, x, cy, &cv, label_size, 500, ch.status_value, 1.0, "left");
         x += mono_width(cr, &app.font_family, &cv, label_size, 500) + 5.0;
         fill_round(cr, x, cy - 2.0, 38.0, 4.0, 2.0, ch.status_track, 1.0);
         let fw = (38.0 * (sd.cpu.clamp(0.0, 100.0) / 100.0)).max(1.0);
@@ -1049,7 +1373,7 @@ fn draw_status(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     for (txt, _, w, g) in &items { total += mono_width(cr, &app.font_family, txt, label_size, *w) + g; }
     let mut rx = (width - 14.0 - total).max(x);
     for (txt, col, weight, g) in items {
-        text_mono(cr, &app.font_family, rx, 7.5, &txt, label_size, weight, col, 1.0, "left");
+        text_mono_vcenter(cr, &app.font_family, rx, cy, &txt, label_size, weight, col, 1.0, "left");
         rx += mono_width(cr, &app.font_family, &txt, label_size, weight) + g;
     }
 }
@@ -1147,7 +1471,7 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
             let _ = cr.fill(); cr.new_path();
         }
         let (tc, tw) = if selected { (ink, 600) } else if hacker { (Rgb::hex(0x9BD8B2), 400) } else { (Rgb::hex(0xC7D2E2), 400) };
-        text_ui(cr, x + 52.0, y + 8.0, &s.name, 11.5, tw, tc, 1.0, "left");
+        text_ui_vcenter(cr, x + 52.0, y + 15.0, &s.name, 11.5, tw, tc, 1.0, "left");
     }
     if !hacker {
         text_ui(cr, px + 20.0, py + 248.0, "FONT", 10.5, 600, section, 1.0, "left");
@@ -1254,19 +1578,19 @@ fn draw_search(cr: &cairo::Context, app: &AppState, width: f64, query: &str, cas
     draw_icon(cr, "search", r.input.0 + 9.0, r.input.1 + 8.0, 14.0, dim, 0.9);
     let shown = if query.is_empty() { "Search scrollback…".to_owned() } else { query.to_owned() };
     let tcolor = if query.is_empty() { Rgb::hex(0x868E9B) } else { ink };
-    text_mono(cr, &app.font_family, r.input.0 + 30.0, r.input.1 + 7.0, &shown, 12.5, 400, tcolor, 1.0, "left");
+    text_mono_vcenter(cr, &app.font_family, r.input.0 + 30.0, r.input.1 + r.input.3 * 0.5, &shown, 12.5, 400, tcolor, 1.0, "left");
     if !query.is_empty() {
         let tw = mono_width(cr, &app.font_family, query, 12.5, 400);
         cfg_rgb(cr, r.input.0 + 30.0 + tw + 1.0, r.input.1 + 8.0, 1.5, 16.0, Rgb::hex(0x007BFF), 0.95);
     }
     let (count, idx) = app.active_pane().map(|p| { let p = p.borrow(); (p.search.matches.len(), p.search.idx) }).unwrap_or((0, None));
     let label = if count == 0 { "0 of 0".to_owned() } else { format!("{} of {}", idx.map(|i| i + 1).unwrap_or(1), count) };
-    text_mono(cr, &app.font_family, r.count_x, r.bar.1 + 13.0, &label, 11.5, 400, dim, 1.0, "center");
+    text_mono_vcenter(cr, &app.font_family, r.count_x, r.bar.1 + r.bar.3 * 0.5, &label, 11.5, 400, dim, 1.0, "center");
     if case_sensitive {
         fill_round(cr, r.case.0, r.case.1, r.case.2, r.case.3, 7.0, Rgb::hex(0xDCEBFF), 0.95);
-        text_ui(cr, r.case.0 + 14.0, r.case.1 + 6.0, "Aa", 12.0, 600, Rgb::hex(0x007BFF), 1.0, "center");
+        text_ui_vcenter(cr, r.case.0 + 14.0, r.case.1 + 14.0, "Aa", 12.0, 600, Rgb::hex(0x007BFF), 1.0, "center");
     } else {
-        text_ui(cr, r.case.0 + 14.0, r.case.1 + 6.0, "Aa", 12.0, 600, dim, 1.0, "center");
+        text_ui_vcenter(cr, r.case.0 + 14.0, r.case.1 + 14.0, "Aa", 12.0, 600, dim, 1.0, "center");
     }
     draw_icon(cr, "chevron-up", r.prev.0 + 7.0, r.prev.1 + 7.0, 14.0, dim, 0.85);
     draw_icon(cr, "chevron-down", r.next.0 + 7.0, r.next.1 + 7.0, 14.0, dim, 0.85);
@@ -1303,17 +1627,17 @@ fn draw_menu(cr: &cairo::Context, app: &AppState, x: f64, y: f64, w: f64, entrie
             draw_icon(cr, &e.icon, x + 10.0, cy + 8.0, 16.0, fg, fg_a * 0.9);
             lx = x + 34.0;
         }
-        text_ui(cr, lx, cy + 7.0, &e.label, 13.0, 500, fg, fg_a, "left");
+        text_ui_vcenter(cr, lx, cy + 16.0, &e.label, 13.0, 500, fg, fg_a, "left");
         if !e.shortcut.is_empty() {
             let sc_col = if hovered && e.enabled { Rgb::hex(0xFFFFFF) } else { Rgb::hex(0x6B7480) };
-            text_mono(cr, &app.font_family, x + w - 12.0, cy + 9.0, &e.shortcut, 10.5, 400, sc_col, if hovered && e.enabled { 0.85 } else { fg_a }, "right");
+            text_mono_vcenter(cr, &app.font_family, x + w - 12.0, cy + 16.0, &e.shortcut, 10.5, 400, sc_col, if hovered && e.enabled { 0.85 } else { fg_a }, "right");
         }
         cy += 32.0;
     }
 }
 
 fn draw_alert(cr: &cairo::Context, app: &AppState, width: f64, height: f64, title: &str, body: &str, confirm: &str, danger: bool, icon: &str, icon_color: Rgb, icon_bg: Rgb) {
-    cfg_rgb(cr, 0.0, 48.0, width, height - 48.0, Rgb::hex(0x050A12), 0.74);
+    cfg_rgb(cr, 0.0, 0.0, width, height, Rgb::hex(0x050A12), 0.74);
     let pw = 420.0;
     let ph = 212.0;
     let x = (width - pw) * 0.5;
@@ -1346,10 +1670,10 @@ fn draw_alert(cr: &cairo::Context, app: &AppState, width: f64, height: f64, titl
     let by = y + 160.0;
     fill_round(cr, bx, by, bw1, 34.0, 10.0, Rgb::hex(0xFFFFFF), 0.07);
     stroke_round(cr, bx + 0.5, by + 0.5, bw1 - 1.0, 33.0, 10.0, Rgb::hex(0xFFFFFF), 0.14, 1.0);
-    text_ui(cr, bx + bw1 * 0.5, by + 9.0, "Cancel", 13.0, 500, Rgb::hex(0xF2F4F8), 1.0, "center");
+    text_ui_vcenter(cr, bx + bw1 * 0.5, by + 17.0, "Cancel", 13.0, 500, Rgb::hex(0xF2F4F8), 1.0, "center");
     let cfill = if danger { Rgb::hex(0xB8524C) } else { Rgb::hex(0x007BFF) };
     fill_round(cr, bx + bw1 + gap, by, bw2, 34.0, 10.0, cfill, 1.0);
-    text_ui(cr, bx + bw1 + gap + bw2 * 0.5, by + 9.0, confirm, 13.0, 600, Rgb::hex(0xFFFFFF), 1.0, "center");
+    text_ui_vcenter(cr, bx + bw1 + gap + bw2 * 0.5, by + 17.0, confirm, 13.0, 600, Rgb::hex(0xFFFFFF), 1.0, "center");
     let _ = ch;
 }
 
@@ -1364,8 +1688,10 @@ fn alert_buttons(width: f64, height: f64) -> ((f64, f64, f64, f64), (f64, f64, f
 fn draw_extended(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     let sch = app.current_scheme();
     let (r, g, b) = sch.bg.f();
-    cr.set_source_rgba(r, g, b, 0.965);
-    cr.rectangle(0.0, 48.0, width, height - 48.0);
+    let top = if app.config.tab_position == "vertical" { 0.0 } else { 48.0 };
+    let bottom = if app.config.show_status_bar { height - 28.0 } else { height };
+    cr.set_source_rgba(r, g, b, 0.985);
+    cr.rectangle(0.0, top, width, (bottom - top).max(0.0));
     let _ = cr.fill(); cr.new_path();
     let key_count = std::fs::read_to_string(config::agents_env_path())
         .map(|t| t.lines().filter(|l| !l.trim().is_empty() && l.contains('=')).count())
@@ -1373,33 +1699,113 @@ fn draw_extended(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     render::draw_fetch_extended(cr, 30.0, 98.0, width - 80.0, &sch, &app.fetch_info, &app.font_family, app.tabs.len(), key_count);
 }
 
-fn draw_toasts(cr: &cairo::Context, app: &AppState, width: f64) {
-    let mut y = 64.0;
-    for toast in &app.toasts {
-        let x = width - 424.0;
-        let w = 400.0;
-        let h = 64.0;
-        fill_round(cr, x + 3.0, y + 4.0, w, h, 16.0, Rgb::hex(0x000000), 0.30);
-        fill_round(cr, x, y, w, h, 16.0, Rgb::hex(PANEL_DARK), 0.97);
-        stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 16.0, Rgb::hex(0xFFFFFF), 0.18, 1.0);
+fn ease_out_cubic(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn draw_broadcast_banner(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
+    let sch = app.current_scheme();
+    let ch = &sch.chrome;
+    let w = 400.0;
+    let h = 34.0;
+    let x = (width - w) * 0.5;
+    let y = height - 28.0 - h - 14.0;
+    fill_round(cr, x + 2.0, y + 3.0, w, h, 11.0, Rgb::hex(0x000000), 0.22);
+    fill_round(cr, x, y, w, h, 11.0, if sch.is_hacker() { Rgb::hex(0x08140C) } else { Rgb::hex(0x16233A) }, 0.94);
+    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 11.0, if sch.is_hacker() { Rgb::hex(0x39FF88) } else { Rgb::hex(0x7FA8D4) }, 0.45, 1.0);
+    let dot = if sch.is_hacker() { Rgb::hex(0x39FF88) } else { Rgb::hex(0x7FA8D4) };
+    let (r, g, b) = dot.f();
+    cr.set_source_rgba(r, g, b, 0.95);
+    cr.arc(x + 18.0, y + h * 0.5, 3.2, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill(); cr.new_path();
+    text_ui_vcenter(cr, x + 30.0, y + h * 0.5, "Broadcast on", 12.5, 600, Rgb::hex(0xF2F4F8), 1.0, "left");
+    text_ui_vcenter(cr, x + 130.0, y + h * 0.5, "typed input goes to both panes", 11.0, 400, Rgb::hex(0x9FB0C9), 0.95, "left");
+    text_mono_vcenter(cr, &app.font_family, x + w - 14.0, y + h * 0.5, "Ctrl+Shift+B", 10.0, 400, ch.dim, 0.85, "right");
+}
+
+fn draw_toasts(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
+    let sch = app.current_scheme();
+    let ch = &sch.chrome;
+    let hacker = sch.is_hacker();
+    let now = Instant::now();
+    let w = 328.0;
+    let h = 52.0;
+    let gap = 8.0;
+    let mut y = 56.0;
+    for toast in app.toasts.iter().take(2) {
+        let elapsed = now.saturating_duration_since(toast.started).as_secs_f64();
+        let remaining = toast.expires.saturating_duration_since(now).as_secs_f64();
+        let enter = ease_out_cubic(elapsed / 0.22);
+        let exit = (remaining / 0.24).clamp(0.0, 1.0);
+        let alpha = enter.min(exit);
+        if alpha <= 0.01 { continue; }
+        let slide = (1.0 - enter) * 26.0 + (1.0 - exit) * 10.0;
+        let x = width - w - 16.0 - slide;
+        let ty = y - (1.0 - exit) * 4.0;
+        let scale = 0.97 + 0.03 * enter;
+        cr.save().ok();
+        cr.translate(x + w * 0.5, ty + h * 0.5);
+        cr.scale(scale, scale);
+        cr.translate(-(x + w * 0.5), -(ty + h * 0.5));
+        fill_round(cr, x + 2.0, ty + 3.0, w, h, 13.0, Rgb::hex(0x000000), 0.24 * alpha);
+        let panel = if hacker { Rgb::hex(0x08140C) } else if ch.light { Rgb::hex(0x111A28) } else { Rgb::hex(0x111A28) };
+        fill_round(cr, x, ty, w, h, 13.0, panel, 0.965 * alpha);
+        stroke_round(cr, x + 0.5, ty + 0.5, w - 1.0, h - 1.0, 13.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) }, if hacker { 0.20 } else { 0.15 } * alpha, 1.0);
         let (icon, color, well) = match toast.kind.as_str() {
             "broadcast" => ("columns-2", Rgb::hex(0x7FA8D4), Rgb::hex(0x4DA3FF)),
-            "theme" => ("palette", Rgb::hex(0xA39BC6), Rgb::hex(0xA39BC6)),
+            "theme" => ("palette", Rgb::hex(0xC7B0F0), Rgb::hex(0xA39BC6)),
             "fetch" => ("refresh-cw", Rgb::hex(0x7FA8D4), Rgb::hex(0x4DA3FF)),
             "error" => ("triangle-alert", Rgb::hex(0xDD8C8C), Rgb::hex(0xB8524C)),
+            "type" => ("terminal", Rgb::hex(0x7FA8D4), Rgb::hex(0x4DA3FF)),
             _ => ("check", Rgb::hex(0x72BDA0), Rgb::hex(0x34D399)),
         };
-        fill_round(cr, x + 14.0, y + 16.0, 32.0, 32.0, 10.0, well, 0.14);
-        stroke_round(cr, x + 14.5, y + 16.5, 31.0, 31.0, 10.0, well, 0.25, 1.0);
-        draw_icon(cr, icon, x + 22.0, y + 24.0, 16.0, color, 0.95);
-        text_ui(cr, x + 56.0, y + 13.0, &toast.title, 12.5, 600, Rgb::hex(0xF2F4F8), 1.0, "left");
-        text_mono(cr, &app.font_family, x + 56.0, y + 34.0, &toast.detail, 11.5, 400, Rgb::hex(0xB6C4D9), 1.0, "left");
-        text_mono(cr, &app.font_family, x + w - 14.0, y + 25.0, "now", 10.5, 400, Rgb::hex(0x9AA7B8), 1.0, "right");
-        y += 76.0;
+        fill_round(cr, x + 12.0, ty + 13.0, 26.0, 26.0, 8.0, well, 0.16 * alpha);
+        stroke_round(cr, x + 12.5, ty + 13.5, 25.0, 25.0, 8.0, well, 0.28 * alpha, 1.0);
+        draw_icon(cr, icon, x + 18.0, ty + 19.0, 14.0, color, 0.95 * alpha);
+        let title = truncate_ui(cr, &toast.title, 12.0, 600, w - 62.0);
+        let detail = truncate_mono(cr, &app.font_family, &toast.detail, 10.5, 400, w - 62.0);
+        text_ui_vcenter(cr, x + 46.0, ty + 18.0, &title, 12.0, 600, Rgb::hex(0xF2F4F8), alpha, "left");
+        text_mono_vcenter(cr, &app.font_family, x + 46.0, ty + 35.0, &detail, 10.5, 400, Rgb::hex(0xB6C4D9), 0.92 * alpha, "left");
+        cr.restore().ok();
+        y += h + gap;
     }
+    let _ = height;
+}
+
+fn draw_icon_picker(cr: &cairo::Context, app: &AppState, width: f64, height: f64, tab_id: u64, selected: &str) {
+    let sch = app.current_scheme();
+    let hacker = sch.is_hacker();
+    let (x, y, pw, ph, gx, gy, cw, gap) = icon_picker_rects(width, height);
+    fill_round(cr, 0.0, 0.0, width, height, 0.0, Rgb::hex(0x050A12), 0.42);
+    fill_round(cr, x + 3.0, y + 6.0, pw, ph, 18.0, Rgb::hex(0x000000), 0.34);
+    fill_round(cr, x, y, pw, ph, 18.0, if hacker { Rgb::hex(0x08140C) } else { Rgb::hex(0x101827) }, 0.985);
+    stroke_round(cr, x + 0.5, y + 0.5, pw - 1.0, ph - 1.0, 18.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) }, if hacker { 0.22 } else { 0.20 }, 1.0);
+    text_ui_vcenter(cr, x + 20.0, y + 28.0, "Choose tab icon", 16.0, 600, Rgb::hex(0xF2F4F8), 1.0, "left");
+    let title = app.tab_by_id(tab_id).map(|p| p.borrow().title.clone()).unwrap_or_default();
+    text_ui_vcenter(cr, x + 20.0, y + 52.0, &format!("Tab · {}", truncate_ui(cr, &title, 11.5, 400, pw - 100.0)), 11.5, 400, Rgb::hex(0x9FB0C9), 1.0, "left");
+    draw_icon(cr, "x", x + pw - 38.0, y + 20.0, 16.0, Rgb::hex(0x9FB0C9), 0.9);
+    let current = render::normalize_tab_icon(selected);
+    for (i, (id, label)) in render::TAB_ICON_CHOICES.iter().enumerate() {
+        let col = i % 5; let row = i / 5;
+        let tx = gx + col as f64 * (cw + gap);
+        let ty = gy + row as f64 * (60.0 + gap);
+        let sel = *id == current;
+        fill_round(cr, tx, ty, cw, 60.0, 10.0, if sel { Rgb::hex(0x4DA3FF) } else { Rgb::hex(0xFFFFFF) }, if sel { 0.18 } else { 0.055 });
+        if sel {
+            stroke_round(cr, tx + 0.5, ty + 0.5, cw - 1.0, 59.0, 10.0, if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x4DA3FF) }, 0.80, 1.4);
+        }
+        draw_icon(cr, id, tx + cw * 0.5 - 11.0, ty + 12.0, 22.0, if sel { if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0x7FB6FF) } } else { Rgb::hex(0xD3DCE8) }, if sel { 1.0 } else { 0.88 });
+        text_ui_vcenter(cr, tx + cw * 0.5, ty + 46.0, label, 10.5, if sel { 600 } else { 400 }, if sel { Rgb::hex(0xF2F4F8) } else { Rgb::hex(0x9FB0C9) }, 1.0, "center");
+    }
+    text_ui_vcenter(cr, x + pw * 0.5, y + ph - 24.0, "Click an icon to apply · Esc to close", 11.0, 400, Rgb::hex(0x8493A8), 1.0, "center");
 }
 
 fn draw_overlay_canvas(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
+    cr.save().ok();
+    let r = if app.window.is_maximized() { 0.0 } else { 18.0 };
+    rounded_rect_path(cr, 0.0, 0.0, width, height, r);
+    cr.clip();
     match &app.overlay {
         OverlayState::None => {}
         OverlayState::Appearance => draw_appearance(cr, app, width, height),
@@ -1412,9 +1818,14 @@ fn draw_overlay_canvas(cr: &cairo::Context, app: &AppState, width: f64, height: 
         OverlayState::PasteGuard { lines } => {
             draw_alert(cr, app, width, height, "Paste multiple lines?", &format!("{lines} lines will be pasted into the terminal. Confirm before anything reaches the shell."), "Paste", false, "file-text", Rgb::hex(0x7FA8D4), Rgb::hex(0x4DA3FF));
         }
+        OverlayState::IconPicker { tab_id, selected } => draw_icon_picker(cr, app, width, height, *tab_id, selected),
         OverlayState::ApiKeyPrompt { .. } => {}
     }
-    draw_toasts(cr, app, width);
+    if app.is_split() && app.broadcast && matches!(app.overlay, OverlayState::None) {
+        draw_broadcast_banner(cr, app, width, height);
+    }
+    draw_toasts(cr, app, width, height);
+    cr.restore().ok();
 }
 
 fn update_search(app: &Rc<RefCell<AppState>>) {
@@ -1455,15 +1866,37 @@ fn show_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64, w: f64, entries: Vec<M
     sync_overlay(app);
 }
 
-pub(crate) fn cycle_tab_icon(app: &Rc<RefCell<AppState>>, id: Option<u64>) {
-    const ICONS: [&str; 8] = ["🚀", "🐍", "📊", "🌐", "⚙️", "📁", "✦", "🛠"];
-    let id = id.unwrap_or_else(|| app.borrow().active_id);
-    let cur = app.borrow().tab_icon(id);
-    let idx = ICONS.iter().position(|i| *i == cur).unwrap_or(0);
-    let next = ICONS[(idx + 1) % ICONS.len()];
-    app.borrow_mut().tab_icons.insert(id, next.to_owned());
+pub(crate) fn open_icon_picker(app: &Rc<RefCell<AppState>>, id: Option<u64>) {
+    let tab_id = id.unwrap_or_else(|| app.borrow().active_id);
+    let selected = render::normalize_tab_icon(&app.borrow().tab_icon(tab_id));
+    app.borrow_mut().overlay = OverlayState::IconPicker { tab_id, selected };
+    sync_overlay(app);
+}
+
+fn icon_picker_rects(width: f64, height: f64) -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+    let pw = 500.0; let ph = 430.0;
+    let x = (width - pw) * 0.5; let y = (height - ph) * 0.5;
+    (x, y, pw, ph, x + 20.0, y + 78.0, 84.0, 10.0)
+}
+
+fn apply_tab_icon(app: &Rc<RefCell<AppState>>, tab_id: u64, icon: &str) {
+    let id = render::normalize_tab_icon(icon);
+    {
+        let mut s = app.borrow_mut();
+        s.tab_icons.insert(tab_id, id.clone());
+        if s.active_id == tab_id { s.config.tab_icon = id.clone(); s.config.save(); }
+    }
     refresh_tabs(app);
     redraw_settings(app);
+    app.borrow().queue_draw_all();
+}
+
+pub(crate) fn cycle_tab_icon(app: &Rc<RefCell<AppState>>, id: Option<u64>) {
+    let tab_id = id.unwrap_or_else(|| app.borrow().active_id);
+    let cur = render::normalize_tab_icon(&app.borrow().tab_icon(tab_id));
+    let idx = render::TAB_ICON_CHOICES.iter().position(|(k, _)| *k == cur).unwrap_or(0);
+    let next = render::TAB_ICON_CHOICES[(idx + 1) % render::TAB_ICON_CHOICES.len()].0;
+    apply_tab_icon(app, tab_id, next);
 }
 
 fn show_main_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
@@ -1479,8 +1912,8 @@ fn show_main_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
     { let a = app.clone(); items.push(MenuEntry::action("Hacker scheme", "Ctrl+Shift+H", "activity", true, move || toggle_hacker_scheme(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
     items.push(MenuEntry::sep());
-    { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "F5", "refresh-cw", true, move || refresh_fetch(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "", "file-text", true, move || open_fetch_extended(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "x", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
     show_menu(app, x, y, 280.0, items, "menu");
 }
@@ -1495,8 +1928,8 @@ fn show_overflow_menu(app: &Rc<RefCell<AppState>>, right_x: f64, y: f64) {
     { let a = app.clone(); items.push(MenuEntry::action("Paste", "Ctrl+Shift+V", "copy", true, move || { let id = a.borrow().active_id; terminal::paste_clipboard(&a, id, false); })); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Search", "Ctrl+Shift+F", "search", true, move || open_search(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "F5", "refresh-cw", true, move || refresh_fetch(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "", "file-text", true, move || open_fetch_extended(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
@@ -1523,7 +1956,7 @@ fn show_tab_menu(app: &Rc<RefCell<AppState>>, id: u64, x: f64, y: f64) {
     }
     {
         let a = app.clone();
-        items.push(MenuEntry::action("Choose icon…", "Ctrl+Shift+E", "palette", true, move || cycle_tab_icon(&a, Some(id))));
+        items.push(MenuEntry::action("Choose icon…", "Ctrl+Shift+E", "palette", true, move || open_icon_picker(&a, Some(id))));
     }
     items.push(MenuEntry::sep());
     {
@@ -1573,8 +2006,8 @@ pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &im
     }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Search", "Ctrl+Shift+F", "search", true, move || open_search(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "F5", "refresh-cw", true, move || refresh_fetch(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "", "file-text", true, move || open_fetch_extended(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
@@ -1624,7 +2057,7 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                     OverlayState::None => 0, OverlayState::Appearance => 1, OverlayState::Search { .. } => 2,
                     OverlayState::Menu { .. } => 3, OverlayState::FetchExtended => 4,
                     OverlayState::Alert { .. } => 5, OverlayState::PasteGuard { .. } => 6,
-                    OverlayState::ApiKeyPrompt { .. } => 7,
+                    OverlayState::IconPicker { .. } => 8, OverlayState::ApiKeyPrompt { .. } => 7,
                 }
             };
             match kind {
@@ -1739,7 +2172,9 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                             if e.enabled {
                                 let action = e.action.clone();
                                 close_overlay(&a);
-                                if let Some(f) = action { f(); }
+                                if let Some(f) = action {
+                                    glib::idle_add_local_once(move || f());
+                                }
                             }
                             return glib::Propagation::Stop;
                         }
@@ -1767,6 +2202,26 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                         let (cancel, confirm) = alert_buttons(width, height);
                         if hit(cancel, x, y) { close_overlay(&a); terminal::cancel_paste(&a); return glib::Propagation::Stop; }
                         if hit(confirm, x, y) { close_overlay(&a); terminal::confirm_paste(&a); return glib::Propagation::Stop; }
+                    }
+                    glib::Propagation::Stop
+                }
+                8 => {
+                    if button == 1 {
+                        let (tab_id, current) = { let s = a.borrow(); match &s.overlay { OverlayState::IconPicker { tab_id, selected } => (*tab_id, selected.clone()), _ => return glib::Propagation::Stop } };
+                        let (px, py, pw, ph, gx, gy, cw, gap) = icon_picker_rects(width, height);
+                        if hit((px, py, pw, ph), x, y) {
+                            if hit((px + pw - 46.0, py + 12.0, 36.0, 36.0), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
+                            for (i, (id, _)) in render::TAB_ICON_CHOICES.iter().enumerate() {
+                                let col = i % 5; let row = i / 5;
+                                let tx = gx + col as f64 * (cw + gap);
+                                let ty = gy + row as f64 * (60.0 + gap);
+                                if hit((tx, ty, cw, 60.0), x, y) {
+                                    if *id != current { apply_tab_icon(&a, tab_id, id); }
+                                    close_overlay(&a);
+                                    return glib::Propagation::Stop;
+                                }
+                            }
+                        } else { close_overlay(&a); }
                     }
                     glib::Propagation::Stop
                 }
@@ -1867,11 +2322,18 @@ pub fn handle_key_shortcut(app: &Rc<RefCell<AppState>>, ev: &gdk::EventKey) -> b
     let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
     let key = ev.keyval();
     let lower = key.to_unicode().map(|c| c.to_ascii_lowercase());
+    if ctrl && shift && lower == Some('h') {
+        let now = Instant::now();
+        if let Some((k0, t0)) = app.borrow().last_shortcut {
+            if k0 == 0x68 && now.duration_since(t0) < std::time::Duration::from_millis(350) { return true; }
+        }
+        app.borrow_mut().last_shortcut = Some((0x68, now));
+    }
     if ctrl && shift {
         match lower {
             Some('t') => { add_tab(app); return true; }
             Some('w') => { let id = app.borrow().active_id; request_close_tab(app, id); return true; }
-            Some('e') => { cycle_tab_icon(app, None); return true; }
+            Some('e') => { open_icon_picker(app, None); return true; }
             Some('d') | Some('l') => { toggle_split(app); return true; }
             Some('b') => { toggle_broadcast(app); return true; }
             Some('f') => { open_search(app); return true; }
@@ -1915,7 +2377,16 @@ pub fn handle_key_shortcut(app: &Rc<RefCell<AppState>>, ev: &gdk::EventKey) -> b
             { let w = { let s = app.borrow(); if s.config.tab_position == "vertical" { s.rail.clone() } else { s.header.clone() } }; w.grab_focus(); }
             return true;
         }
-        k::F5 => { refresh_fetch(app); return true; }
+        k::F5 => {
+            if matches!(app.borrow().overlay, OverlayState::FetchExtended) {
+                refresh_fetch(app);
+                app.borrow().overlay_canvas.queue_draw();
+            } else {
+                refresh_fetch(app);
+                open_fetch_extended(app);
+            }
+            return true;
+        }
         _ => {}
     }
     false
@@ -1955,4 +2426,3 @@ fn connect_window_events(app: &Rc<RefCell<AppState>>) {
 }
 
 pub fn open_url(url: &str) { terminal::open_url(url); }
-pub fn refresh_tabs_public(app: &Rc<RefCell<AppState>>) { refresh_tabs(app); }

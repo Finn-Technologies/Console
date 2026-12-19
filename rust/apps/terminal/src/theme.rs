@@ -288,18 +288,7 @@ fn make_scheme(
     s
 }
 
-impl Scheme {
-    fn dummy() -> Self {
-        Self {
-            name: "FinnOS".into(), bg: Rgb::hex(0x070B10), panel: Rgb::hex(0x0F1724),
-            line: Rgb::hex(0x232D3C), ink: Rgb::hex(0xE1E7F0), dim: Rgb::hex(0x8493A8),
-            accent: Rgb::hex(0x7FA8D4), normal: [Rgb::hex(0x0F1724); 8],
-            bright: [Rgb::hex(0xE1E7F0); 8], palette: [Rgb::hex(0x7FA8D4); 8],
-            swatch: [Rgb::hex(0x7FA8D4); 4], light: false,
-            chrome: placeholder_chrome(),
-        }
-    }
-}
+
 
 fn chrome_finnos(s: &Scheme) -> Chrome { light_chrome(s, false) }
 fn chrome_dracula(s: &Scheme) -> Chrome { dark_chrome(s, false) }

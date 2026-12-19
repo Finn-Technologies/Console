@@ -6,8 +6,8 @@ use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 use gtk::{cairo, gdk, glib, prelude::*, Clipboard, DrawingArea};
 
 use crate::{
-    config::Config, pty::PtySession, render::{self, Metrics, SearchMatch},
-    theme::Scheme, vt::TerminalGrid, AppState,
+    pty::PtySession, render::{self, Metrics, SearchMatch},
+    vt::TerminalGrid, AppState,
 };
 
 #[derive(Default)]
@@ -138,9 +138,9 @@ pub fn new_pane(app: &Rc<RefCell<AppState>>, id: u64) -> Rc<RefCell<Pane>> {
 
 pub fn resize_pane(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>, width: i32, height: i32) {
     if width < 20 || height < 20 { return; }
-    let (family, font_px, scheme_is_hacker, split) = {
+    let (family, font_px, scheme_is_hacker, split, vertical) = {
         let s = app.borrow();
-        (s.font_family.clone(), s.font_size, s.current_scheme().is_hacker(), s.is_split())
+        (s.font_family.clone(), s.font_size, s.current_scheme().is_hacker(), s.is_split(), s.config.tab_position == "vertical")
     };
     let _ = scheme_is_hacker;
     let metrics = match cairo::ImageSurface::create(cairo::Format::ARgb32, 16, 16) {
@@ -151,7 +151,7 @@ pub fn resize_pane(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>, width:
     let alt = p.grid.borrow().alt_screen_active();
     let show_banner = p.banner_visible && !split && !alt;
     let px = render::pad_x(split);
-    let py = render::pad_y(show_banner, split, alt);
+    let py = render::pad_y(show_banner, split, alt, vertical);
     let cols = (((f64::from(width) - 2.0 * px) / metrics.cw).floor().max(10.0)) as usize;
     let rows = (((f64::from(height) - py - 10.0) / metrics.ch).floor().max(3.0)) as usize;
     p.metrics = metrics;
@@ -190,7 +190,7 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
             let alt = p.grid.borrow().alt_screen_active();
             let show_banner = p.banner_visible && !split && !alt;
             let px = render::pad_x(split);
-            let py = render::pad_y(show_banner, split, alt);
+            let py = render::pad_y(show_banner, split, alt, config.tab_position == "vertical");
             p.pad_x = px; p.pad_y = py;
             let grid = p.grid.borrow();
             let sel = if p.selection.is_empty() { None } else { Some(p.selection.normalized()) };
@@ -241,6 +241,7 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
             };
             if matches!(key, k::Page_Up | k::Page_Down) && !alt_screen {
                 if key == k::Page_Up { bump_scroll(&pane_k, page_lines); } else { bump_scroll(&pane_k, -page_lines); }
+                crate::ui::kick_anim(&app_k);
                 app_k.borrow().queue_draw_all();
                 return glib::Propagation::Stop;
             }
@@ -362,7 +363,7 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
                 }
                 _ => 0.0,
             };
-            if lines != 0.0 { bump_scroll(&pane_w, lines.round() as isize); a.queue_draw(); }
+            if lines != 0.0 { bump_scroll(&pane_w, lines.round() as isize); crate::ui::kick_anim(&app_w); a.queue_draw(); }
             glib::Propagation::Stop
         });
     }

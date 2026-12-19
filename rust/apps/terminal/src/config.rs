@@ -5,6 +5,7 @@ use crate::theme;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub config_version: i32,
     pub color_scheme: i32,
     pub font_family: String,
     pub font_size: i32,
@@ -44,6 +45,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            config_version: 2,
             color_scheme: 0,
             font_family: String::new(),
             font_size: 13,
@@ -52,12 +54,12 @@ impl Default for Config {
             scrollback_limit: 5000,
             paste_guard: true,
             smart_predictions: true,
-            background: "black".into(),
+            background: "blurred".into(),
             blur_background: true,
-            transparency: 50.0,
+            transparency: 18.0,
             tab_position: "horizontal".into(),
             tab_show_icons: true,
-            tab_icon: "🚀".into(),
+            tab_icon: "terminal".into(),
             show_status_bar: true,
             status_cpu: true,
             status_ram: true,
@@ -134,7 +136,7 @@ impl Config {
                 cfg.tab_position = if v.eq_ignore_ascii_case("vertical") { "vertical".into() } else { "horizontal".into() };
             }
             cfg.tab_show_icons = pb(m.get("tabShowIcons"), cfg.tab_show_icons);
-            if let Some(v) = m.get("tabIcon") { cfg.tab_icon = v.clone(); }
+            if let Some(v) = m.get("tabIcon") { cfg.tab_icon = crate::render::normalize_tab_icon(v); }
             cfg.show_status_bar = pb(m.get("showStatusBar"), cfg.show_status_bar);
             for (key, field) in [
                 ("statusCpu", &mut cfg.status_cpu), ("statusRam", &mut cfg.status_ram),
@@ -158,12 +160,33 @@ impl Config {
             let m = parse_ini(&text);
             if let Some(v) = m.get("rain").and_then(|s| s.parse::<i32>().ok()) { cfg.fetch_rain = v.clamp(0, 2); }
         }
+        if fs::read_to_string(terminal_conf_path()).is_ok() {
+            if let Ok(text) = fs::read_to_string(terminal_conf_path()) {
+                let m = parse_ini(&text);
+                if !m.contains_key("configVersion") {
+                    cfg.config_version = 2;
+                    cfg.background = "blurred".into();
+                    cfg.blur_background = true;
+                    cfg.transparency = 18.0;
+                    cfg.hacker_rain = true;
+                    cfg.hacker_scanlines = true;
+                    cfg.hacker_vignette = true;
+                    cfg.hacker_wanderband = true;
+                    cfg.hacker_glitch = false;
+                    cfg.hacker_cursor_glow = true;
+                } else if let Some(v) = m.get("configVersion").and_then(|s| s.parse::<i32>().ok()) {
+                    cfg.config_version = v;
+                }
+            }
+        }
+        cfg.tab_icon = crate::render::normalize_tab_icon(&cfg.tab_icon);
         let schemes = theme::scheme_names();
         if cfg.color_scheme < 0 || cfg.color_scheme as usize >= schemes.len() { cfg.color_scheme = 0; }
         cfg
     }
     pub fn save(&self) {
         let mut out = String::new();
+        out.push_str(&format!("configVersion={}\n", 2));
         out.push_str(&format!("colorScheme={}\n", self.color_scheme));
         out.push_str(&format!("fontFamily={}\n", self.font_family));
         out.push_str(&format!("fontSize={}\n", self.font_size));
@@ -267,5 +290,21 @@ mod tests {
     fn monospace_fonts_has_entries() {
         let fonts = monospace_fonts();
         assert!(!fonts.is_empty());
+    }
+    #[test]
+    fn defaults_use_glass_and_vector_tab_icons() {
+        let cfg = Config::default();
+        assert_eq!(cfg.config_version, 2);
+        assert_eq!(cfg.background, "blurred");
+        assert!(cfg.blur_background);
+        assert_eq!(cfg.transparency, 18.0);
+        assert_eq!(cfg.tab_icon, "terminal");
+        assert!(cfg.hacker_scanlines);
+    }
+    #[test]
+    fn legacy_emoji_tab_icons_normalize() {
+        assert_eq!(crate::render::normalize_tab_icon("🚀"), "rocket");
+        assert_eq!(crate::render::normalize_tab_icon("🐍"), "code");
+        assert_eq!(crate::render::normalize_tab_icon("database"), "database");
     }
 }

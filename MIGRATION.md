@@ -49,8 +49,8 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
 
 ## 3. Verification
 
-- `cargo test -p finn-terminal` → **15 passed**.
-- `cargo build --release -p finn-terminal` → ok (`1.0M` release binary).
+- `cargo test -p finn-terminal` → **17 passed**.
+- `cargo build --release -p finn-terminal` → ok (`1.1M` release binary).
 - VM checks (Wayland, 1920×1080, FINN runtime): default banner/prompt/status,
   scrollback search for `bash` (`1/1` match highlighted), split screen with
   two PTYs and broadcast hint, Settings modal, Appearance panel (swatches,
@@ -69,3 +69,27 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
   terminal.
 - The OS-level **Global Menu** belongs to the compositor/shell; terminal-level
   menus live in `☰`, `⋯`, tab context and terminal context popovers.
+
+
+## 5. Refinement pass (v6 polish)
+
+- Fixed tab context-menu icon picker (deferred menu action avoids GTK event
+  replay; picker opens on the main window, Settings returns after selection).
+- Added 20 built-in vector tab icons and removed emoji-font dependency.
+- Split screen: identical backgrounds on both panes, clean 2px divider,
+  active-pane accent, persistent broadcast pill, F5 Fetch Extended with real
+  storage/network/swap data and visible header/status bar.
+- Vertical rail now hosts every control (font stepper, new tab, split,
+  refresh, clear, more, settings) with only the window-controls pill floating
+  top-right; content extends to the top edge.
+- Long-press tab drag reordering in horizontal header and vertical rail.
+- Compact animated notifications (slide/fade, 328×52, max 2) with rounded
+  window clipping; fixed light-theme top-right corner artifacts.
+- Settings window clipped to the same 18px window radius; text vertically
+  centered in buttons, chips, segmented controls, nav and keycaps.
+- Default subtle glass background (`background=blurred`, `transparency=18`,
+  config migration v2) and snapshot default `hackerScanlines=true`.
+- Stability/perf: debounced Ctrl+Shift+H key-repeat, area-damaged cursor blink,
+  on-demand animation timer (no permanent 16ms wakeups), 125ms hacker frame
+  pacing, no redundant status/header redraws.
+- Added config defaults/legacy icon normalization tests (17 tests total).

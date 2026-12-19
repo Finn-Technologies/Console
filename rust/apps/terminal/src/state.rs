@@ -1,6 +1,6 @@
 //! Shared application state for the standalone FinnOS terminal.
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
+use std::{cell::{Cell, RefCell}, collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
 
 use gtk::prelude::*;
 
@@ -16,7 +16,19 @@ pub struct Toast {
     pub title: String,
     pub detail: String,
     pub kind: String,
+    pub started: Instant,
     pub expires: Instant,
+}
+
+pub struct TabDrag {
+    pub id: u64,
+    pub vertical: bool,
+    pub start_x: f64,
+    pub start_y: f64,
+    pub x: f64,
+    pub y: f64,
+    pub started: Instant,
+    pub active: bool,
 }
 
 #[derive(Clone)]
@@ -46,6 +58,7 @@ pub enum OverlayState {
     Menu { x: f64, y: f64, w: f64, entries: Vec<MenuEntry>, title: String },
     Alert { title: String, body: String, confirm: String, danger: bool, on_confirm: Rc<dyn Fn()> },
     PasteGuard { lines: usize },
+    IconPicker { tab_id: u64, selected: String },
     ApiKeyPrompt { provider: String, env: String, value: String, reveal: bool },
 }
 
@@ -102,8 +115,12 @@ pub struct AppState {
     pub rain_tick: u64,
     pub started: Instant,
     pub split_ratio: f64,
-    pub drag_tab: Option<u64>,
+    pub drag_tab: Option<TabDrag>,
+    pub anim_running: Cell<bool>,
+    pub controls: gtk::DrawingArea,
+    pub last_shortcut: Option<(u32, Instant)>,
     pub settings_window: Option<Rc<crate::settings::SettingsWindow>>,
+    pub reopen_settings: bool,
     pub search_focus_tick: u64,
     pub last_bell: bool,
     pub menu_hover: Option<usize>,
@@ -138,12 +155,17 @@ impl AppState {
         self.header.queue_draw();
         self.status.queue_draw();
         self.rail.queue_draw();
+        self.controls.queue_draw();
     }
     pub fn tab_icon(&self, id: u64) -> String {
         self.tab_icons.get(&id).cloned().unwrap_or_else(|| self.config.tab_icon.clone())
     }
     pub fn notify(&mut self, title: &str, detail: &str, kind: &str) {
-        self.toasts.insert(0, Toast { title: title.into(), detail: detail.into(), kind: kind.into(), expires: Instant::now() + std::time::Duration::from_millis(3200) });
-        if self.toasts.len() > 3 { self.toasts.truncate(3); }
+        let now = Instant::now();
+        self.toasts.insert(0, Toast {
+            title: title.into(), detail: detail.into(), kind: kind.into(),
+            started: now, expires: now + std::time::Duration::from_millis(3200),
+        });
+        if self.toasts.len() > 2 { self.toasts.truncate(2); }
     }
 }

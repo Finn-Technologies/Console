@@ -23,8 +23,9 @@ FinnOS Qt terminal.
   the list.
 - **Fetch**: flat fastfetch-style banner rendered directly on the terminal
   canvas (2x2 brand mark, header + rule, aligned key/values, palette dashes).
-  F5 redraws it as **Fetch Extended**, a two-column monospace report with
-  text bars. The terminal draws the banner itself and keeps the external
+  **F5** opens **Fetch Extended**, a two-column monospace report with real
+  storage/network/swap data and text bars; inside the report F5 refreshes and
+  Esc closes. **Ctrl+Shift+R** redraws the banner manually. The terminal draws the banner itself and keeps the external
   auto-fetch quiet (`banner=0` in `fetch.conf`) so it never appears twice.
 - **Chrome overlays**: glass appearance panel, hacker-effects panel, settings
   sheet, search bar, context/tab/overflow menus, notifications and alerts.
@@ -61,14 +62,22 @@ FinnOS Qt terminal.
   searchable models.dev provider modal), masked values with eye reveal,
   saved to `~/.config/finn/agents.env` with mode `0600`.
 - **Fetch Extended** (`F5`) and Settings → Fetch (banner-on-open, extended,
-  rain level).
+  rain level), with a compact animated toast system and subtle default glass
+  background (`background=blurred`, `transparency=18` by default).
 - **Tabs**: `+` / `Ctrl+Shift+T`, close `×` / middle-click / `Ctrl+Shift+W`,
   `Ctrl+PageUp/Down` / `Ctrl+Tab`, double-click to rename inline, right-click
-  tab menu (rename, split, close others), drag to reorder, OSC title updates,
-  optional **vertical tab rail**.
-- **Split screen & broadcast** (`Ctrl+Shift+D` / `Ctrl+Shift+L`, `Ctrl+Shift+B`): two live
-  tabs side by side with a draggable divider; typed input can broadcast to
-  both panes.
+  tab menu (rename, choose icon, split, close others), **long-press drag to
+  reorder** in both horizontal and vertical tab lists, OSC title updates.
+- **Tab icons**: 20 built-in vector icons (no emoji-font dependency) via the
+  icon picker (`Ctrl+Shift+E`, tab context menu or Settings → Tabs).
+- **Vertical tab rail**: all controls live in the rail (font stepper, new tab,
+  split, refresh fetch, clear, more actions, settings); the content extends to
+  the top edge and only the pill-shaped window controls float top-right.
+- **Split screen & broadcast** (`Ctrl+Shift+D` / `Ctrl+Shift+L`, `Ctrl+Shift+B`):
+  two live tabs side by side with the same solid/glass background, clean
+  divider, active-pane accent, persistent broadcast pill and draggable split;
+  typed input broadcasts to both panes. Fetch Extended opens cleanly across
+  the whole split view (F5) and keeps the header/status bar intact.
 - **Paste guard**: multi-line pastes ask for confirmation and use bracketed
   paste; middle-click pastes the primary selection.
 - **Clipboard & selection**: drag select, double-click word select, primary

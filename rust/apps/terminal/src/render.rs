@@ -27,10 +27,11 @@ pub fn measure(cr: &cairo::Context, font_family: &str, font_px: f64) -> Metrics 
 }
 
 pub fn pad_x(split: bool) -> f64 { if split { 24.0 } else { 30.0 } }
-pub fn pad_y(banner_visible: bool, split: bool, alt: bool) -> f64 {
+pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool) -> f64 {
     if alt { if split { 10.0 } else { 14.0 } }
     else if split { 28.0 }
     else if banner_visible { 250.0 }
+    else if vertical { 50.0 }
     else { 28.0 }
 }
 
@@ -84,6 +85,77 @@ pub fn text_mono(cr: &cairo::Context, family: &str, x: f64, y: f64, text: &str, 
     cr.move_to(tx, y + ascent);
     let _ = cr.show_text(text);
     cr.new_path();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn text_ui_vcenter(cr: &cairo::Context, x: f64, cy: f64, text: &str, size: f64, weight: u16, color: Rgb, alpha: f64, align: &str) {
+    cr.new_path();
+    set_ui_font(cr, size, weight);
+    let w = cr.text_extents(text).map(|e| e.x_advance()).unwrap_or(0.0);
+    let (ascent, descent) = cr.font_extents().map(|e| (e.ascent(), e.descent())).unwrap_or((size * 0.8, size * 0.2));
+    let tx = match align { "center" => x - w * 0.5, "right" => x - w, _ => x };
+    set_rgb(cr, color, alpha);
+    cr.move_to(tx, cy + (ascent - descent) * 0.5);
+    let _ = cr.show_text(text);
+    cr.new_path();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn text_mono_vcenter(cr: &cairo::Context, family: &str, x: f64, cy: f64, text: &str, size: f64, weight: u16, color: Rgb, alpha: f64, align: &str) {
+    cr.new_path();
+    set_mono_font(cr, family, size, weight);
+    let w = cr.text_extents(text).map(|e| e.x_advance()).unwrap_or(0.0);
+    let (ascent, descent) = cr.font_extents().map(|e| (e.ascent(), e.descent())).unwrap_or((size * 0.8, size * 0.2));
+    let tx = match align { "center" => x - w * 0.5, "right" => x - w, _ => x };
+    set_rgb(cr, color, alpha);
+    cr.move_to(tx, cy + (ascent - descent) * 0.5);
+    let _ = cr.show_text(text);
+    cr.new_path();
+}
+
+pub fn truncate_ui(cr: &cairo::Context, text: &str, size: f64, weight: u16, max_w: f64) -> String {
+    if ui_width(cr, text, size, weight) <= max_w { return text.to_owned(); }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let cand = format!("{out}{ch}…");
+        if ui_width(cr, &cand, size, weight) > max_w { break; }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+pub fn truncate_mono(cr: &cairo::Context, family: &str, text: &str, size: f64, weight: u16, max_w: f64) -> String {
+    if mono_width(cr, family, text, size, weight) <= max_w { return text.to_owned(); }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let cand = format!("{out}{ch}…");
+        if mono_width(cr, family, &cand, size, weight) > max_w { break; }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+pub const TAB_ICON_CHOICES: &[(&str, &str)] = &[
+    ("terminal", "Terminal"), ("code", "Code"), ("rocket", "Launch"), ("server", "Server"),
+    ("database", "Database"), ("globe", "Web"), ("folder", "Files"), ("git-branch", "Git"),
+    ("package", "Package"), ("settings", "Settings"), ("star", "Star"), ("sparkles", "Sparkles"),
+    ("shield", "Shield"), ("cloud", "Cloud"), ("cpu", "System"), ("activity", "Monitor"),
+    ("file-text", "Logs"), ("wrench", "Tools"), ("play", "Run"), ("bookmark", "Notes"),
+];
+
+pub fn normalize_tab_icon(icon: &str) -> String {
+    match icon {
+        "🚀" => "rocket", "🐍" => "code", "📊" => "activity", "🌐" => "globe",
+        "⚙️" | "⚙" => "settings", "📁" => "folder", "✦" => "sparkles",
+        "🛠" | "🛠️" => "wrench", "💻" => "terminal", _ => icon,
+    }.to_owned()
+}
+
+pub fn draw_tab_icon(cr: &cairo::Context, icon: &str, x: f64, y: f64, size: f64, color: Rgb, alpha: f64) {
+    let id = normalize_tab_icon(icon);
+    draw_icon(cr, &id, x, y, size, color, alpha);
 }
 
 pub fn fill_round(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64, color: Rgb, alpha: f64) {
@@ -307,6 +379,123 @@ pub fn draw_icon(cr: &cairo::Context, name: &str, x: f64, y: f64, size: f64, col
             let _ = cr.stroke(); cr.new_path();
             cr.arc(cx, cy, size * 0.14, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
         }
+        "terminal" => {
+            rounded_rect_path(cr, x + size * 0.14, y + size * 0.18, size * 0.72, size * 0.64, size * 0.1); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.32, y + size * 0.38); cr.line_to(x + size * 0.46, y + size * 0.5); cr.line_to(x + size * 0.32, y + size * 0.62); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.54, y + size * 0.64); cr.line_to(x + size * 0.7, y + size * 0.64); let _ = cr.stroke(); cr.new_path();
+        }
+        "code" => {
+            cr.move_to(x + size * 0.38, y + size * 0.28); cr.line_to(x + size * 0.16, cy); cr.line_to(x + size * 0.38, y + size * 0.72); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.62, y + size * 0.28); cr.line_to(x + size * 0.84, cy); cr.line_to(x + size * 0.62, y + size * 0.72); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.56, y + size * 0.14); cr.line_to(x + size * 0.44, y + size * 0.86); let _ = cr.stroke(); cr.new_path();
+        }
+        "rocket" => {
+            cr.move_to(cx, y + size * 0.1);
+            cr.curve_to(x + size * 0.74, y + size * 0.3, x + size * 0.74, y + size * 0.56, x + size * 0.6, y + size * 0.72);
+            cr.line_to(x + size * 0.4, y + size * 0.72);
+            cr.curve_to(x + size * 0.26, y + size * 0.56, x + size * 0.26, y + size * 0.3, cx, y + size * 0.1);
+            let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.4, y + size * 0.72); cr.line_to(x + size * 0.3, y + size * 0.86); cr.line_to(x + size * 0.42, y + size * 0.82); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.6, y + size * 0.72); cr.line_to(x + size * 0.7, y + size * 0.86); cr.line_to(x + size * 0.58, y + size * 0.82); let _ = cr.stroke(); cr.new_path();
+            cr.arc(cx, y + size * 0.42, size * 0.075, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(cx, y + size * 0.82); cr.line_to(cx, y + size * 0.95); let _ = cr.stroke(); cr.new_path();
+        }
+        "server" => {
+            rounded_rect_path(cr, x + size * 0.16, y + size * 0.16, size * 0.68, size * 0.28, size * 0.06); let _ = cr.stroke(); cr.new_path();
+            rounded_rect_path(cr, x + size * 0.16, y + size * 0.56, size * 0.68, size * 0.28, size * 0.06); let _ = cr.stroke(); cr.new_path();
+            cr.arc(x + size * 0.28, y + size * 0.3, size * 0.03, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+            cr.arc(x + size * 0.28, y + size * 0.7, size * 0.03, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+            cr.move_to(x + size * 0.46, y + size * 0.3); cr.line_to(x + size * 0.72, y + size * 0.3); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.46, y + size * 0.7); cr.line_to(x + size * 0.72, y + size * 0.7); let _ = cr.stroke(); cr.new_path();
+        }
+        "database" => {
+            cr.save().ok();
+            cr.translate(cx, y + size * 0.28);
+            cr.scale(1.0, 0.38);
+            cr.arc(0.0, 0.0, size * 0.32, 0.0, std::f64::consts::TAU);
+            cr.restore().ok();
+            let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.18, y + size * 0.28); cr.line_to(x + size * 0.18, y + size * 0.72); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.82, y + size * 0.28); cr.line_to(x + size * 0.82, y + size * 0.72); let _ = cr.stroke(); cr.new_path();
+            cr.save().ok(); cr.translate(cx, y + size * 0.5); cr.scale(1.0, 0.38); cr.arc(0.0, 0.0, size * 0.32, 0.0, std::f64::consts::PI); cr.restore().ok(); let _ = cr.stroke(); cr.new_path();
+            cr.save().ok(); cr.translate(cx, y + size * 0.74); cr.scale(1.0, 0.38); cr.arc(0.0, 0.0, size * 0.32, 0.0, std::f64::consts::PI); cr.restore().ok(); let _ = cr.stroke(); cr.new_path();
+        }
+        "globe" => {
+            cr.arc(cx, cy, size * 0.36, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.save().ok(); cr.translate(cx, cy); cr.scale(0.45, 1.0); cr.arc(0.0, 0.0, size * 0.36, 0.0, std::f64::consts::TAU); cr.restore().ok(); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.16, cy); cr.line_to(x + size * 0.84, cy); let _ = cr.stroke(); cr.new_path();
+        }
+        "git-branch" => {
+            cr.arc(x + size * 0.28, y + size * 0.24, size * 0.09, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.arc(x + size * 0.28, y + size * 0.76, size * 0.09, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.arc(x + size * 0.72, y + size * 0.42, size * 0.09, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.28, y + size * 0.33); cr.line_to(x + size * 0.28, y + size * 0.67); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.28, y + size * 0.5); cr.curve_to(x + size * 0.28, y + size * 0.38, x + size * 0.72, y + size * 0.58, x + size * 0.72, y + size * 0.42); let _ = cr.stroke(); cr.new_path();
+        }
+        "package" => {
+            cr.move_to(x + size * 0.18, y + size * 0.3); cr.line_to(cx, y + size * 0.16); cr.line_to(x + size * 0.82, y + size * 0.3); cr.line_to(x + size * 0.82, y + size * 0.7); cr.line_to(cx, y + size * 0.84); cr.line_to(x + size * 0.18, y + size * 0.7); cr.close_path(); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.18, y + size * 0.3); cr.line_to(cx, y + size * 0.46); cr.line_to(x + size * 0.82, y + size * 0.3); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(cx, y + size * 0.46); cr.line_to(cx, y + size * 0.84); let _ = cr.stroke(); cr.new_path();
+        }
+        "shield" => {
+            cr.move_to(cx, y + size * 0.12); cr.line_to(x + size * 0.8, y + size * 0.26); cr.line_to(x + size * 0.76, y + size * 0.58); cr.curve_to(x + size * 0.72, y + size * 0.76, x + size * 0.58, y + size * 0.86, cx, y + size * 0.9); cr.curve_to(x + size * 0.42, y + size * 0.86, x + size * 0.28, y + size * 0.76, x + size * 0.24, y + size * 0.58); cr.line_to(x + size * 0.2, y + size * 0.26); cr.close_path(); let _ = cr.stroke(); cr.new_path();
+        }
+        "cloud" => {
+            cr.arc(x + size * 0.34, y + size * 0.56, size * 0.18, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.arc(x + size * 0.54, y + size * 0.44, size * 0.22, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.arc(x + size * 0.72, y + size * 0.6, size * 0.14, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.24, y + size * 0.72); cr.line_to(x + size * 0.76, y + size * 0.72); let _ = cr.stroke(); cr.new_path();
+        }
+        "cpu" => {
+            rounded_rect_path(cr, x + size * 0.28, y + size * 0.28, size * 0.44, size * 0.44, size * 0.06); let _ = cr.stroke(); cr.new_path();
+            rounded_rect_path(cr, x + size * 0.4, y + size * 0.4, size * 0.2, size * 0.2, size * 0.03); let _ = cr.stroke(); cr.new_path();
+            for d in [0.3, 0.5, 0.7] {
+                cr.move_to(x + size * d, y + size * 0.16); cr.line_to(x + size * d, y + size * 0.28);
+                cr.move_to(x + size * d, y + size * 0.72); cr.line_to(x + size * d, y + size * 0.84);
+                cr.move_to(x + size * 0.16, y + size * d); cr.line_to(x + size * 0.28, y + size * d);
+                cr.move_to(x + size * 0.72, y + size * d); cr.line_to(x + size * 0.84, y + size * d);
+            }
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "star" => {
+            for i in 0..10 {
+                let ang = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+                let rad = if i % 2 == 0 { size * 0.38 } else { size * 0.16 };
+                let px = cx + rad * ang.cos(); let py = cy + rad * ang.sin();
+                if i == 0 { cr.move_to(px, py); } else { cr.line_to(px, py); }
+            }
+            cr.close_path(); let _ = cr.stroke(); cr.new_path();
+        }
+        "sparkles" => {
+            let diamond = |ox: f64, oy: f64, sz: f64| {
+                cr.move_to(ox, oy - sz); cr.curve_to(ox + sz * 0.18, oy - sz * 0.18, ox + sz * 0.18, oy - sz * 0.18, ox + sz, oy);
+                cr.curve_to(ox + sz * 0.18, oy + sz * 0.18, ox + sz * 0.18, oy + sz * 0.18, ox, oy + sz);
+                cr.curve_to(ox - sz * 0.18, oy + sz * 0.18, ox - sz * 0.18, oy + sz * 0.18, ox - sz, oy);
+                cr.curve_to(ox - sz * 0.18, oy - sz * 0.18, ox - sz * 0.18, oy - sz * 0.18, ox, oy - sz);
+                let _ = cr.fill(); cr.new_path();
+            };
+            diamond(x + size * 0.44, y + size * 0.52, size * 0.26);
+            diamond(x + size * 0.76, y + size * 0.26, size * 0.12);
+            diamond(x + size * 0.78, y + size * 0.74, size * 0.09);
+        }
+        "wrench" => {
+            cr.move_to(x + size * 0.26, y + size * 0.74); cr.line_to(x + size * 0.62, y + size * 0.38); let _ = cr.stroke(); cr.new_path();
+            cr.arc(x + size * 0.7, y + size * 0.3, size * 0.14, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.78, y + size * 0.38); cr.line_to(x + size * 0.62, y + size * 0.22); let _ = cr.stroke(); cr.new_path();
+        }
+        "play" => {
+            cr.move_to(x + size * 0.3, y + size * 0.2); cr.line_to(x + size * 0.82, cy); cr.line_to(x + size * 0.3, y + size * 0.8); cr.close_path(); let _ = cr.stroke(); cr.new_path();
+        }
+        "layers" => {
+            cr.move_to(cx, y + size * 0.18); cr.line_to(x + size * 0.84, y + size * 0.44); cr.line_to(cx, y + size * 0.7); cr.line_to(x + size * 0.16, y + size * 0.44); cr.close_path(); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.18, y + size * 0.62); cr.line_to(cx, y + size * 0.84); cr.line_to(x + size * 0.82, y + size * 0.62); let _ = cr.stroke(); cr.new_path();
+        }
+        "zap" => {
+            cr.move_to(x + size * 0.54, y + size * 0.12); cr.line_to(x + size * 0.22, y + size * 0.56); cr.line_to(x + size * 0.48, y + size * 0.56); cr.line_to(x + size * 0.44, y + size * 0.88); cr.line_to(x + size * 0.78, y + size * 0.42); cr.line_to(x + size * 0.52, y + size * 0.42); cr.close_path(); let _ = cr.stroke(); cr.new_path();
+        }
+        "bookmark" => {
+            cr.move_to(x + size * 0.3, y + size * 0.16); cr.line_to(x + size * 0.7, y + size * 0.16); cr.line_to(x + size * 0.7, y + size * 0.84); cr.line_to(cx, y + size * 0.68); cr.line_to(x + size * 0.3, y + size * 0.84); cr.close_path(); let _ = cr.stroke(); cr.new_path();
+        }
         _ => { cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path(); }
     }
     cr.restore().ok();
@@ -338,16 +527,20 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     let m = st.metrics;
 
     let blurred = st.config.background == "blurred" && st.config.blur_background;
-    let alpha = if blurred { (1.0 - st.config.transparency / 100.0).clamp(0.12, 1.0) } else { 1.0 };
+    let alpha = if blurred {
+        let base = (1.0 - st.config.transparency / 100.0).clamp(0.18, 1.0);
+        if st.split { base.max(0.95) } else { base }
+    } else { 1.0 };
+    cr.save().ok();
+    cr.set_operator(cairo::Operator::Source);
     set_rgb(cr, scheme.bg, alpha);
     cr.rectangle(0.0, 0.0, width, height);
-    let _ = cr.fill(); cr.new_path();
+    let _ = cr.fill();
+    cr.restore().ok();
+    cr.new_path();
 
     if st.split && st.active_pane {
-        set_rgb(cr, scheme.accent, 0.10);
-        cr.rectangle(0.0, 0.0, width, height);
-        let _ = cr.fill(); cr.new_path();
-        set_rgb(cr, scheme.accent, 0.95);
+        set_rgb(cr, scheme.accent, 0.90);
         cr.rectangle(0.0, 0.0, width, 2.0);
         let _ = cr.fill(); cr.new_path();
     }
@@ -389,7 +582,7 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
 
     let alt = grid.alt_screen_active();
     let px = pad_x(st.split);
-    let py = pad_y(st.show_banner && !alt, st.split, alt);
+    let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical");
 
     if st.show_banner && !alt && !st.split && width >= 760.0 {
         if let Some(info) = st.banner {
@@ -719,19 +912,26 @@ pub fn draw_fetch_extended(cr: &cairo::Context, x: f64, y: f64, width: f64, sche
     let bar_color = if dp >= 85.0 { chrome.status_bad } else { chrome.status_accent };
     text_mono(cr, mono, x + 92.0, y + 339.0, &format!("{filled}{empty}"), 11.5, 400, bar_color, 1.0, "left");
     text_mono(cr, mono, x + 212.0, y + 339.0, &format!("{:.0} % of {:.0} GB · {:.1} GB used", dp, dt, _du), 11.5, 400, text, 1.0, "left");
+    let (hu, ht) = info.home_disk;
+    let home_pct = if ht > 0.0 { hu / ht * 100.0 } else { 0.0 };
+    let (hfilled, hempty) = crate::fetch::bar(home_pct, 16);
     text_mono(cr, mono, x, y + 356.0, "home", 11.5, 400, key, 1.0, "left");
-    text_mono(cr, mono, x + 92.0, y + 356.0, "██████░░░░░░░░░░", 11.5, 400, chrome.status_accent, 1.0, "left");
-    text_mono(cr, mono, x + 212.0, y + 356.0, "41 % of 512 GB · 210 GB used", 11.5, 400, text, 1.0, "left");
+    if ht > 0.0 {
+        text_mono(cr, mono, x + 92.0, y + 356.0, &format!("{hfilled}{hempty}"), 11.5, 400, chrome.status_accent, 1.0, "left");
+        text_mono(cr, mono, x + 212.0, y + 356.0, &format!("{:.0} % of {:.0} GB · {:.1} GB used", home_pct, ht, hu), 11.5, 400, text, 1.0, "left");
+    } else {
+        text_mono(cr, mono, x + 212.0, y + 356.0, "— · not available", 11.5, 400, text, 1.0, "left");
+    }
     text_mono(cr, mono, x, y + 373.0, "swap", 11.5, 400, key, 1.0, "left");
     text_mono(cr, mono, x + 92.0, y + 373.0, "░░░░░░░░░░░░░░░░", 11.5, 400, rule, 1.0, "left");
-    text_mono(cr, mono, x + 212.0, y + 373.0, "zram 2.0 GB · 0 B used", 11.5, 400, text, 1.0, "left");
+    text_mono(cr, mono, x + 212.0, y + 373.0, &info.swap, 11.5, 400, text, 1.0, "left");
 
     section(col2, y + 62.0, "Network", 421.0);
-    row(col2, y + 84.0, "Interface", "— · Wi-Fi 6");
-    row(col2, y + 101.0, "IPv4", "—");
-    row(col2, y + 118.0, "Traffic", "↓ 0 B · ↑ 0 B");
-    row(col2, y + 135.0, "DNS", "—");
-    row(col2, y + 152.0, "Signal", "—");
+    row(col2, y + 84.0, "Interface", &info.net_iface);
+    row(col2, y + 101.0, "IPv4", &info.net_ipv4);
+    row(col2, y + 118.0, "Traffic", &info.net_traffic);
+    row(col2, y + 135.0, "DNS", &info.net_dns);
+    row(col2, y + 152.0, "Signal", &info.net_signal);
     section(col2, y + 181.0, "Services", 414.0);
     row(col2, y + 203.0, "System", "running · 14 units");
     row(col2, y + 220.0, "Terminal", &format!("active · {} tabs", tab_count.max(1)));
