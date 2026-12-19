@@ -88,6 +88,17 @@ cargo build --release -p finn-terminal
 
 The binary is `target/release/finn-terminal`.
 
+## CLI compatibility
+
+The binary accepts the same launch flags as the Qt terminal, so the Files app
+and the launcher keep working when it replaces `/usr/local/bin/finn-terminal`:
+
+```sh
+finn-terminal --working-directory /path/to/folder
+finn-terminal --version
+finn-terminal --help
+```
+
 ## Configuration
 
 Settings persist in `~/.config/finn/finn-terminal.conf`; Fetch rain and the

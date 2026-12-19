@@ -1,6 +1,6 @@
 //! Shared application state for the standalone FinnOS terminal.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gtk::prelude::*;
 
@@ -20,6 +20,7 @@ pub struct SearchUi {
 
 pub struct AppState {
     pub config: Config,
+    pub start_dir: PathBuf,
     pub schemes: Vec<Scheme>,
     pub font_family: String,
     pub font_size: f64,

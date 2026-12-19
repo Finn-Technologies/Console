@@ -119,7 +119,7 @@ pub fn new_pane(app: &Rc<RefCell<AppState>>, id: u64, cols: usize, rows: usize) 
         grid.feed_bytes(banner.as_bytes());
     }
 
-    let workdir = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let workdir = Some(app.borrow().start_dir.clone());
     let pty = match PtySession::spawn_in(cols as u16, rows as u16, workdir, &scheme.name) {
         Ok(p) => Some(Rc::new(p)),
         Err(e) => {

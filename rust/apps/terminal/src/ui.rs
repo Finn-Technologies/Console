@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -61,7 +62,7 @@ fn clear_children(container: &gtk::Box) {
     }
 }
 
-pub fn build_app(glass: &GlassWindow) -> Rc<RefCell<AppState>> {
+pub fn build_app(glass: &GlassWindow, start_dir: PathBuf) -> Rc<RefCell<AppState>> {
     let root_overlay = gtk::Overlay::new();
     let root_box = Box::new(Orientation::Vertical, 0);
     root_box.style_context().add_class("term-root");
@@ -149,6 +150,7 @@ pub fn build_app(glass: &GlassWindow) -> Rc<RefCell<AppState>> {
     let window = glass.window().clone();
     let state = AppState {
         config: cfg,
+        start_dir,
         schemes,
         font_family: family,
         font_size,
