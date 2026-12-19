@@ -49,21 +49,24 @@ FinnOS Qt terminal.
 ### Smart terminal features
 - **Scrollback search** (`Ctrl+Shift+F`): match highlights, current-match
   purple highlight, `n/m` counter, Enter/Shift+Enter navigation, case toggle.
-- **Appearance panel** (`Ctrl+Shift+P`): 7+ colour schemes with live swatches,
+- **Appearance panel** (`Ctrl+Shift+A` / `Ctrl+Shift+P`): 7+ colour schemes with live swatches,
   font family list, size stepper, terminal background Black/Blurred,
   transparency slider, cursor blink, copy-on-select.
 - **Hacker effects** (`Ctrl+Shift+H`): matrix side rain, scanlines, vignette
   and phosphor glow, active with the Hacker scheme.
-- **Settings** (`Ctrl+,` / `Ctrl+Shift+S`): Appearance, Tabs, Status bar,
-  Fetch, Behaviour and Configuration pages; reload custom themes; scrollback
-  limit; paste guard and search case.
+- **Settings** (`Ctrl+,` / `Ctrl+Shift+S`): standalone light window with
+  Appearance, Tabs, Status bar, API Keys, Fetch, Behaviour and Configuration
+  pages; reload custom themes; scrollback limit; paste guard and search case.
+- **API Keys**: provider cards (Anthropic, OpenAI, add more through the
+  searchable models.dev provider modal), masked values with eye reveal,
+  saved to `~/.config/finn/agents.env` with mode `0600`.
 - **Fetch Extended** (`F5`) and Settings → Fetch (banner-on-open, extended,
   rain level).
 - **Tabs**: `+` / `Ctrl+Shift+T`, close `×` / middle-click / `Ctrl+Shift+W`,
   `Ctrl+PageUp/Down` / `Ctrl+Tab`, double-click to rename inline, right-click
   tab menu (rename, split, close others), drag to reorder, OSC title updates,
   optional **vertical tab rail**.
-- **Split screen & broadcast** (`Ctrl+Shift+L`, `Ctrl+Shift+B`): two live
+- **Split screen & broadcast** (`Ctrl+Shift+D` / `Ctrl+Shift+L`, `Ctrl+Shift+B`): two live
   tabs side by side with a draggable divider; typed input can broadcast to
   both panes.
 - **Paste guard**: multi-line pastes ask for confirmation and use bracketed

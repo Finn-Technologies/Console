@@ -183,6 +183,78 @@ pub fn session_type() -> String {
     std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "wayland".into())
 }
 
+pub fn display_resolution() -> String {
+    if let Ok(dir) = fs::read_dir("/sys/class/drm") {
+        for entry in dir.flatten() {
+            let p = entry.path().join("modes");
+            if let Ok(text) = fs::read_to_string(p) {
+                if let Some(line) = text.lines().next() {
+                    if let Some((w, h)) = line.split_once('x') {
+                        return format!("{w}×{h}");
+                    }
+                }
+            }
+        }
+    }
+    "1920×1080".into()
+}
+
+pub fn boot_time() -> String {
+    let mut up: f64 = 0.0;
+    if let Ok(text) = fs::read_to_string("/proc/uptime") {
+        up = text.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    }
+    let now = unsafe { libc::time(std::ptr::null_mut()) } as f64;
+    let boot = (now - up).max(0.0) as libc::time_t;
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&boot, &mut tm);
+        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    }
+}
+
+pub fn home_display() -> String {
+    match std::env::var("PWD").ok() {
+        Some(p) => {
+            let home = std::env::var("HOME").unwrap_or_default();
+            if !home.is_empty() && p == home {
+                "~".into()
+            } else if !home.is_empty() && p.starts_with(&format!("{home}/")) {
+                format!("~{}", &p[home.len()..])
+            } else {
+                p
+            }
+        }
+        None => "~".into(),
+    }
+}
+
+pub fn gpu_usage() -> Option<f64> {
+    for card in ["/sys/class/drm/card0/device/gpu_busy_percent", "/sys/class/drm/card1/device/gpu_busy_percent"] {
+        if let Ok(t) = fs::read_to_string(card) {
+            if let Ok(v) = t.trim().parse::<f64>() { return Some(v); }
+        }
+    }
+    None
+}
+
+pub fn shell_version() -> String {
+    let sh = shell_name();
+    if let Ok(out) = std::process::Command::new(&sh).arg("--version").output() {
+        let line = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_owned();
+        for token in line.split_whitespace() {
+            if token.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                return format!("{sh} {token}");
+            }
+        }
+    }
+    sh
+}
+
+pub fn username() -> String {
+    std::env::var("USER").unwrap_or_else(|_| "finn".into())
+}
+
 fn first_num(s: &str) -> u64 {
     s.split_whitespace()
         .next()

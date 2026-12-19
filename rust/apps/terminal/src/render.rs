@@ -1,45 +1,315 @@
-//! Cairo terminal renderer for the v6 design language.
-//!
-//! Handles run-based text painting, custom block/braille/quadrant geometry,
-//! selection, search highlights, blinking cursor, scrollbar, solid/blurred
-//! backgrounds, matrix side-rain and hacker overlays (scanlines/vignette/glow).
+//! Cairo rendering for the v6 terminal canvas, fetch banner, icons and chrome.
 
 use finn_ui::glass::rounded_rect_path;
 use gtk::cairo;
 
 use crate::{
-    config::Config,
-    theme::{Rgb, Scheme},
+    config::{self, Config},
+    fetch::FetchInfo,
+    theme::{Chrome, Rgb, Scheme},
     vt::{Color, TerminalGrid},
 };
 
 #[derive(Clone, Copy, Debug)]
-pub struct Metrics {
-    pub cw: f64,
-    pub ch: f64,
-    pub ascent: f64,
-}
+pub struct Metrics { pub cw: f64, pub ch: f64, pub ascent: f64 }
 
 #[derive(Clone, Debug)]
-pub struct SearchMatch {
-    pub vrow: usize,
-    pub col: usize,
-    pub len: usize,
+pub struct SearchMatch { pub vrow: usize, pub col: usize, pub len: usize }
+
+pub fn measure(cr: &cairo::Context, font_family: &str, font_px: f64) -> Metrics {
+    cr.select_font_face(font_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(font_px);
+    let (height, ascent) = match cr.font_extents() { Ok(fe) => (fe.height(), fe.ascent()), Err(_) => (font_px * 1.4, font_px) };
+    let cw = match cr.text_extents("M") { Ok(te) => te.x_advance().max(5.0), Err(_) => font_px * 0.6 };
+    let ch = (font_px * 1.54).round().max(14.0);
+    let _ = height;
+    Metrics { cw, ch, ascent }
 }
 
-pub fn measure(cr: &cairo::Context, font_family: &str, font_pt: f64) -> Metrics {
-    cr.select_font_face(font_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-    cr.set_font_size(font_pt * 1.333);
-    let (height, ascent) = match cr.font_extents() {
-        Ok(fe) => (fe.height(), fe.ascent()),
-        Err(_) => (font_pt * 1.4, font_pt),
+pub fn pad_x(split: bool) -> f64 { if split { 24.0 } else { 30.0 } }
+pub fn pad_y(banner_visible: bool, split: bool, alt: bool) -> f64 {
+    if alt { if split { 10.0 } else { 14.0 } }
+    else if split { 28.0 }
+    else if banner_visible { 250.0 }
+    else { 28.0 }
+}
+
+fn set_rgb(cr: &cairo::Context, c: Rgb, a: f64) {
+    let (r, g, b) = c.f();
+    cr.set_source_rgba(r, g, b, a.clamp(0.0, 1.0));
+}
+
+pub fn set_ui_font(cr: &cairo::Context, size: f64, weight: u16) {
+    cr.select_font_face(config::ui_font_family(weight), cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(size);
+}
+
+pub fn set_mono_font(cr: &cairo::Context, family: &str, size: f64, weight: u16) {
+    let w = if weight >= 600 { cairo::FontWeight::Bold } else { cairo::FontWeight::Normal };
+    cr.select_font_face(family, cairo::FontSlant::Normal, w);
+    cr.set_font_size(size);
+}
+
+pub fn ui_width(cr: &cairo::Context, text: &str, size: f64, weight: u16) -> f64 {
+    set_ui_font(cr, size, weight);
+    cr.text_extents(text).map(|e| e.x_advance()).unwrap_or(0.0)
+}
+
+pub fn mono_width(cr: &cairo::Context, family: &str, text: &str, size: f64, weight: u16) -> f64 {
+    set_mono_font(cr, family, size, weight);
+    cr.text_extents(text).map(|e| e.x_advance()).unwrap_or(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn text_ui(cr: &cairo::Context, x: f64, y: f64, text: &str, size: f64, weight: u16, color: Rgb, alpha: f64, align: &str) {
+    cr.new_path();
+    set_ui_font(cr, size, weight);
+    let w = cr.text_extents(text).map(|e| e.x_advance()).unwrap_or(0.0);
+    let ascent = cr.font_extents().map(|e| e.ascent()).unwrap_or(size * 0.8);
+    let tx = match align { "center" => x - w * 0.5, "right" => x - w, _ => x };
+    set_rgb(cr, color, alpha);
+    cr.move_to(tx, y + ascent);
+    let _ = cr.show_text(text);
+    cr.new_path();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn text_mono(cr: &cairo::Context, family: &str, x: f64, y: f64, text: &str, size: f64, weight: u16, color: Rgb, alpha: f64, align: &str) {
+    cr.new_path();
+    set_mono_font(cr, family, size, weight);
+    let w = cr.text_extents(text).map(|e| e.x_advance()).unwrap_or(0.0);
+    let ascent = cr.font_extents().map(|e| e.ascent()).unwrap_or(size * 0.8);
+    let tx = match align { "center" => x - w * 0.5, "right" => x - w, _ => x };
+    set_rgb(cr, color, alpha);
+    cr.move_to(tx, y + ascent);
+    let _ = cr.show_text(text);
+    cr.new_path();
+}
+
+pub fn fill_round(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64, color: Rgb, alpha: f64) {
+    cr.new_path();
+    rounded_rect_path(cr, x, y, w, h, r);
+    set_rgb(cr, color, alpha);
+    let _ = cr.fill(); cr.new_path();
+}
+
+pub fn stroke_round(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64, color: Rgb, alpha: f64, lw: f64) {
+    cr.new_path();
+    rounded_rect_path(cr, x, y, w, h, r);
+    set_rgb(cr, color, alpha);
+    cr.set_line_width(lw);
+    let _ = cr.stroke(); cr.new_path();
+}
+
+pub fn brand_mark(cr: &cairo::Context, x: f64, y: f64, size: f64, chrome: &Chrome, alpha: f64) {
+    let gap = if size >= 40.0 { 4.0 } else if size >= 16.0 { 2.0 } else { 1.2 };
+    let s = (size - gap) * 0.5;
+    let draw = |idx: usize, ox: f64, oy: f64| {
+        let (c1, c2) = chrome.brand[idx];
+        let grad = cairo::LinearGradient::new(x + ox, y + oy, x + ox + s, y + oy + s);
+        let (r1, g1, b1) = c1.f();
+        let (r2, g2, b2) = c2.f();
+        grad.add_color_stop_rgba(0.0, r1, g1, b1, alpha);
+        grad.add_color_stop_rgba(1.0, r2, g2, b2, alpha);
+        let _ = cr.set_source(&grad);
+        match idx {
+            0 => { rounded_rect_path(cr, x + ox, y + oy, s, s, s * 0.32); let _ = cr.fill(); cr.new_path(); }
+            1 => { cr.arc(x + ox + s * 0.5, y + oy + s * 0.5, s * 0.5, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path(); }
+            2 => {
+                let (cx, cy) = (x + ox + s * 0.5, y + oy + s * 0.5);
+                let outer = s * 0.52; let inner = s * 0.18;
+                cr.move_to(cx, cy - outer);
+                cr.curve_to(cx + inner * 0.4, cy - inner, cx + inner, cy - inner * 0.4, cx + outer, cy);
+                cr.curve_to(cx + inner, cy + inner * 0.4, cx + inner * 0.4, cy + inner, cx, cy + outer);
+                cr.curve_to(cx - inner * 0.4, cy + inner, cx - inner, cy + inner * 0.4, cx - outer, cy);
+                cr.curve_to(cx - inner, cy - inner * 0.4, cx - inner * 0.4, cy - inner, cx, cy - outer);
+                let _ = cr.fill(); cr.new_path();
+            }
+            _ => {
+                let (cx, cy) = (x + ox + s * 0.5, y + oy + s * 0.5);
+                cr.move_to(cx, cy - s * 0.52);
+                cr.line_to(cx + s * 0.52, cy);
+                cr.line_to(cx, cy + s * 0.52);
+                cr.line_to(cx - s * 0.52, cy);
+                cr.close_path();
+                let _ = cr.fill(); cr.new_path();
+            }
+        }
     };
-    let cw = match cr.text_extents("M") {
-        Ok(te) => te.x_advance().max(6.0),
-        Err(_) => (font_pt * 0.78).max(6.0),
-    };
-    let ch = height.ceil().max(12.0);
-    Metrics { cw, ch, ascent }
+    draw(0, 0.0, 0.0);
+    draw(1, s + gap, 0.0);
+    draw(2, 0.0, s + gap);
+    draw(3, s + gap, s + gap);
+}
+
+pub fn draw_icon(cr: &cairo::Context, name: &str, x: f64, y: f64, size: f64, color: Rgb, alpha: f64) {
+    cr.new_path();
+    let lw = (size * 0.11).max(1.3);
+    cr.save().ok();
+    cr.set_line_width(lw);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    set_rgb(cr, color, alpha);
+    let (cx, cy) = (x + size * 0.5, y + size * 0.5);
+    let r = size * 0.36;
+    match name {
+        "x" => {
+            cr.move_to(x + size * 0.2, y + size * 0.2);
+            cr.line_to(x + size * 0.8, y + size * 0.8);
+            cr.move_to(x + size * 0.8, y + size * 0.2);
+            cr.line_to(x + size * 0.2, y + size * 0.8);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "plus" => {
+            cr.move_to(cx, y + size * 0.2); cr.line_to(cx, y + size * 0.8);
+            cr.move_to(x + size * 0.2, cy); cr.line_to(x + size * 0.8, cy);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "minus" => {
+            cr.move_to(x + size * 0.2, cy); cr.line_to(x + size * 0.8, cy);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "more-horizontal" | "more" => {
+            for dx in [-0.28, 0.0, 0.28] {
+                cr.arc(cx + dx * size, cy, size * 0.075, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill(); cr.new_path();
+            }
+        }
+        "columns-2" => {
+            let w = size * 0.28; let h = size * 0.64;
+            rounded_rect_path(cr, x + size * 0.14, cy - h * 0.5, w, h, size * 0.06); let _ = cr.stroke(); cr.new_path();
+            rounded_rect_path(cr, x + size * 0.58, cy - h * 0.5, w, h, size * 0.06); let _ = cr.stroke(); cr.new_path();
+        }
+        "refresh-cw" => {
+            cr.arc(cx, cy, r, -std::f64::consts::FRAC_PI_2 - 0.2, std::f64::consts::PI * 1.15);
+            let _ = cr.stroke(); cr.new_path();
+            let ax = cx + r * (std::f64::consts::PI * 1.15).cos();
+            let ay = cy + r * (std::f64::consts::PI * 1.15).sin();
+            cr.move_to(ax - size * 0.16, ay - size * 0.04);
+            cr.line_to(ax, ay);
+            cr.line_to(ax + size * 0.03, ay - size * 0.16);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "maximize-2" => {
+            cr.move_to(x + size * 0.22, y + size * 0.42); cr.line_to(x + size * 0.22, y + size * 0.22);
+            cr.line_to(x + size * 0.42, y + size * 0.22);
+            cr.move_to(x + size * 0.78, y + size * 0.58); cr.line_to(x + size * 0.78, y + size * 0.78);
+            cr.line_to(x + size * 0.58, y + size * 0.78);
+            cr.move_to(x + size * 0.22, y + size * 0.22); cr.line_to(x + size * 0.46, y + size * 0.46);
+            cr.move_to(x + size * 0.78, y + size * 0.78); cr.line_to(x + size * 0.54, y + size * 0.54);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "search" => {
+            cr.arc(cx - size * 0.08, cy - size * 0.08, size * 0.25, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke(); cr.new_path();
+            cr.move_to(cx + size * 0.1, cy + size * 0.1);
+            cr.line_to(x + size * 0.8, y + size * 0.8);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "chevron-down" => {
+            cr.move_to(x + size * 0.25, y + size * 0.38);
+            cr.line_to(cx, y + size * 0.63);
+            cr.line_to(x + size * 0.75, y + size * 0.38);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "chevron-up" => {
+            cr.move_to(x + size * 0.25, y + size * 0.62);
+            cr.line_to(cx, y + size * 0.37);
+            cr.line_to(x + size * 0.75, y + size * 0.62);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "check" => {
+            cr.move_to(x + size * 0.2, cy);
+            cr.line_to(x + size * 0.42, y + size * 0.72);
+            cr.line_to(x + size * 0.8, y + size * 0.28);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "arrow-right" => {
+            cr.move_to(x + size * 0.2, cy); cr.line_to(x + size * 0.8, cy);
+            cr.move_to(x + size * 0.58, y + size * 0.28); cr.line_to(x + size * 0.8, cy);
+            cr.line_to(x + size * 0.58, y + size * 0.72);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "info" => {
+            cr.arc(cx, cy, size * 0.38, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(cx, cy - size * 0.02); cr.line_to(cx, cy + size * 0.24); let _ = cr.stroke(); cr.new_path();
+            cr.arc(cx, cy - size * 0.2, size * 0.04, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+        }
+        "triangle-alert" => {
+            cr.move_to(cx, y + size * 0.16);
+            cr.line_to(x + size * 0.86, y + size * 0.82);
+            cr.line_to(x + size * 0.14, y + size * 0.82);
+            cr.close_path(); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(cx, y + size * 0.4); cr.line_to(cx, y + size * 0.6); let _ = cr.stroke(); cr.new_path();
+            cr.arc(cx, y + size * 0.72, size * 0.035, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+        }
+        "key-round" => {
+            cr.arc(x + size * 0.32, cy, size * 0.16, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.45, cy); cr.line_to(x + size * 0.82, cy); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.7, cy); cr.line_to(x + size * 0.7, cy + size * 0.16); let _ = cr.stroke(); cr.new_path();
+        }
+        "palette" => {
+            cr.arc(cx, cy, size * 0.36, 0.25, 5.4); let _ = cr.stroke(); cr.new_path();
+            cr.arc(cx + size * 0.12, cy - size * 0.18, size * 0.05, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+            cr.arc(cx - size * 0.18, cy - size * 0.08, size * 0.05, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+            cr.arc(cx - size * 0.08, cy + size * 0.22, size * 0.05, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+        }
+        "panel-left" => {
+            rounded_rect_path(cr, x + size * 0.16, y + size * 0.18, size * 0.68, size * 0.64, size * 0.08); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(x + size * 0.4, y + size * 0.2); cr.line_to(x + size * 0.4, y + size * 0.8); let _ = cr.stroke(); cr.new_path();
+        }
+        "activity" => {
+            cr.move_to(x + size * 0.12, cy);
+            cr.line_to(x + size * 0.32, cy);
+            cr.line_to(x + size * 0.42, y + size * 0.24);
+            cr.line_to(x + size * 0.56, y + size * 0.76);
+            cr.line_to(x + size * 0.66, cy);
+            cr.line_to(x + size * 0.88, cy);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "monitor" => {
+            rounded_rect_path(cr, x + size * 0.14, y + size * 0.16, size * 0.72, size * 0.48, size * 0.07); let _ = cr.stroke(); cr.new_path();
+            cr.move_to(cx, y + size * 0.66); cr.line_to(cx, y + size * 0.8);
+            cr.move_to(x + size * 0.34, y + size * 0.82); cr.line_to(x + size * 0.66, y + size * 0.82);
+            let _ = cr.stroke(); cr.new_path();
+        }
+        "sliders-horizontal" | "settings" => {
+            for (i, dy) in [0.28, 0.5, 0.72].iter().enumerate() {
+                let yy = y + size * dy;
+                cr.move_to(x + size * 0.16, yy); cr.line_to(x + size * 0.84, yy); let _ = cr.stroke(); cr.new_path();
+                let kx = if i == 1 { x + size * 0.36 } else if i == 0 { x + size * 0.62 } else { x + size * 0.7 };
+                cr.arc(kx, yy, size * 0.065, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+            }
+        }
+        "file-text" => {
+            rounded_rect_path(cr, x + size * 0.22, y + size * 0.14, size * 0.56, size * 0.72, size * 0.06); let _ = cr.stroke(); cr.new_path();
+            for dy in [0.38, 0.52, 0.66] {
+                cr.move_to(x + size * 0.34, y + size * dy); cr.line_to(x + size * 0.66, y + size * dy); let _ = cr.stroke(); cr.new_path();
+            }
+        }
+        "copy" => {
+            rounded_rect_path(cr, x + size * 0.3, y + size * 0.28, size * 0.46, size * 0.52, size * 0.05); let _ = cr.stroke(); cr.new_path();
+            rounded_rect_path(cr, x + size * 0.18, y + size * 0.16, size * 0.46, size * 0.52, size * 0.05); let _ = cr.stroke(); cr.new_path();
+        }
+        "folder" => {
+            cr.move_to(x + size * 0.14, y + size * 0.3);
+            cr.line_to(x + size * 0.42, y + size * 0.3);
+            cr.line_to(x + size * 0.5, y + size * 0.4);
+            cr.line_to(x + size * 0.86, y + size * 0.4);
+            cr.line_to(x + size * 0.86, y + size * 0.78);
+            cr.line_to(x + size * 0.14, y + size * 0.78);
+            cr.close_path(); let _ = cr.stroke(); cr.new_path();
+        }
+        "eye" => {
+            cr.move_to(x + size * 0.12, cy);
+            cr.curve_to(x + size * 0.32, y + size * 0.26, x + size * 0.68, y + size * 0.26, x + size * 0.88, cy);
+            cr.curve_to(x + size * 0.68, y + size * 0.74, x + size * 0.32, y + size * 0.74, x + size * 0.12, cy);
+            let _ = cr.stroke(); cr.new_path();
+            cr.arc(cx, cy, size * 0.14, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+        }
+        _ => { cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU); let _ = cr.stroke(); cr.new_path(); }
+    }
+    cr.restore().ok();
 }
 
 pub struct RenderState<'a> {
@@ -47,210 +317,231 @@ pub struct RenderState<'a> {
     pub scheme: &'a Scheme,
     pub config: &'a Config,
     pub font_family: &'a str,
-    pub font_pt: f64,
+    pub font_px: f64,
     pub metrics: Metrics,
     pub focused: bool,
     pub cursor_on: bool,
     pub selection: Option<(usize, usize, usize, usize)>,
     pub matches: &'a [SearchMatch],
     pub current_match: Option<usize>,
-    pub rain_active: bool,
     pub rain_tick: u64,
-    pub pad_x: f64,
-    pub pad_y: f64,
-}
-
-fn set_rgb(cr: &cairo::Context, c: Rgb, alpha: f64) {
-    cr.set_source_rgba(f64::from(c.r) / 255.0, f64::from(c.g) / 255.0, f64::from(c.b) / 255.0, alpha);
+    pub banner: Option<&'a FetchInfo>,
+    pub show_banner: bool,
+    pub split: bool,
+    pub active_pane: bool,
 }
 
 pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     let scheme = st.scheme;
+    let chrome = &scheme.chrome;
     let grid = st.grid;
     let m = st.metrics;
 
-    // Canvas: solid Onyx by default, or translucent over the desktop blur when
-    // Terminal background = Blurred.
-    let blurred = st.config.background == "blurred";
-    let alpha = if blurred {
-        st.config.transparency.clamp(0.55, 1.0)
-    } else if scheme.light {
-        1.0
-    } else {
-        1.0
-    };
+    let blurred = st.config.background == "blurred" && st.config.blur_background;
+    let alpha = if blurred { (1.0 - st.config.transparency / 100.0).clamp(0.12, 1.0) } else { 1.0 };
     set_rgb(cr, scheme.bg, alpha);
     cr.rectangle(0.0, 0.0, width, height);
-    let _ = cr.fill();
+    let _ = cr.fill(); cr.new_path();
 
-    if st.rain_active {
-        draw_side_rain(cr, width, height, st);
+    if st.split && st.active_pane {
+        set_rgb(cr, scheme.accent, 0.10);
+        cr.rectangle(0.0, 0.0, width, height);
+        let _ = cr.fill(); cr.new_path();
+        set_rgb(cr, scheme.accent, 0.95);
+        cr.rectangle(0.0, 0.0, width, 2.0);
+        let _ = cr.fill(); cr.new_path();
+    }
+
+    let hacker = scheme.is_hacker();
+    if hacker {
+        if st.config.hacker_scanlines {
+            set_rgb(cr, scheme.accent, 0.065);
+            let mut y = 1.0;
+            while y < height { cr.rectangle(0.0, y, width, 1.0); y += 8.0; }
+            let _ = cr.fill(); cr.new_path();
+        }
+        if st.config.hacker_wanderband {
+            let band_h = 80.0;
+            let y = ((st.rain_tick as f64 * 1.8) % (height + band_h * 2.0)) - band_h;
+            let grad = cairo::LinearGradient::new(0.0, y, 0.0, y + band_h);
+            let (r, g, b) = scheme.accent.f();
+            grad.add_color_stop_rgba(0.0, r, g, b, 0.0);
+            grad.add_color_stop_rgba(0.5, r, g, b, 0.055);
+            grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
+            let _ = cr.set_source(&grad);
+            cr.rectangle(0.0, y, width, band_h);
+            let _ = cr.fill(); cr.new_path();
+        }
+        if st.config.hacker_rain {
+            draw_side_rain(cr, width, height, st);
+        }
+        if st.config.hacker_glitch && st.rain_tick % 43 < 2 {
+            for i in 0..4 {
+                let gy = 60.0 + ((hash3(i, st.rain_tick as i64 / 43, 7) % (height as i64 - 80)).max(0)) as f64;
+                let gh = 2.0 + (hash3(i, 2, 0) % 5) as f64;
+                let c = if i % 2 == 0 { scheme.accent } else { scheme.normal[1] };
+                set_rgb(cr, c, 0.07);
+                cr.rectangle(0.0, gy, width, gh);
+                let _ = cr.fill(); cr.new_path();
+            }
+        }
+    }
+
+    let alt = grid.alt_screen_active();
+    let px = pad_x(st.split);
+    let py = pad_y(st.show_banner && !alt, st.split, alt);
+
+    if st.show_banner && !alt && !st.split && width >= 760.0 {
+        if let Some(info) = st.banner {
+            draw_fetch_banner(cr, 30.0, 20.0, chrome, &scheme.palette, info, st.font_family);
+        }
     }
 
     let sb_len = grid.scrollback_len();
-    let show_sel = st.selection;
-    let mut buf = [0u8; 4];
-
     for vy in 0..grid.rows {
         let abs = sb_len.saturating_sub(grid.scroll_offset) + vy;
-        if abs < sb_len.saturating_sub(grid.scroll_offset) {
-            continue;
-        }
         let row = grid.visible_row(vy);
-        if row.is_empty() {
-            continue;
-        }
-        let row_top = st.pad_y + vy as f64 * m.ch;
+        if row.is_empty() { continue; }
+        let row_top = py + vy as f64 * m.ch;
 
-        if let Some((r0, c0, r1, c1)) = show_sel {
+        if let Some((r0, c0, r1, c1)) = st.selection {
             if abs >= r0 && abs <= r1 {
                 let w = row.len();
                 let sc0 = if abs == r0 { c0.min(w.saturating_sub(1)) } else { 0 };
                 let sc1 = if abs == r1 { c1.min(w.saturating_sub(1)) } else { w.saturating_sub(1) };
                 if sc1 >= sc0 {
-                    set_rgb(cr, scheme.accent, 0.34);
-                    cr.rectangle(
-                        st.pad_x + sc0 as f64 * m.cw,
-                        row_top,
-                        (sc1 - sc0 + 1) as f64 * m.cw,
-                        m.ch,
-                    );
-                    let _ = cr.fill();
+                    fill_round(cr, px + sc0 as f64 * m.cw, row_top, (sc1 - sc0 + 1) as f64 * m.cw, m.ch, 3.0, scheme.accent, 0.24);
                 }
             }
         }
-
         if !st.matches.is_empty() {
             for (idx, mt) in st.matches.iter().enumerate() {
-                if mt.vrow != abs {
-                    continue;
-                }
-                let is_current = st.current_match == Some(idx);
-                if is_current {
-                    set_rgb(cr, Rgb::new(0x7A, 0x5C, 0xFF), 0.52);
+                if mt.vrow != abs { continue; }
+                let is_cur = st.current_match == Some(idx);
+                let (color, a) = if is_cur {
+                    if hacker { (scheme.accent, 0.42) } else { (Rgb::hex(0xD6B274), 0.72) }
+                } else if hacker {
+                    (scheme.accent, 0.20)
                 } else {
-                    set_rgb(cr, Rgb::new(0xFA, 0xCC, 0x15), 0.30);
-                }
-                cr.rectangle(
-                    st.pad_x + mt.col as f64 * m.cw,
-                    row_top,
-                    (mt.len.max(1)) as f64 * m.cw,
-                    m.ch,
-                );
-                let _ = cr.fill();
+                    (Rgb::hex(0xFBBF24), 0.30)
+                };
+                fill_round(cr, px + mt.col as f64 * m.cw, row_top, mt.len.max(1) as f64 * m.cw, m.ch - 1.0, 4.0, color, a);
             }
         }
 
         let cols = grid.cols.min(row.len());
-        let mut c = 0;
+        let mut c = 0usize;
         while c < cols {
             let cell = &row[c];
             let mut end = c + 1;
             while end < cols {
                 let n = &row[end];
-                if n.style.fg != cell.style.fg
-                    || n.style.bg != cell.style.bg
-                    || n.style.bold != cell.style.bold
-                    || n.style.dim != cell.style.dim
-                    || n.style.italic != cell.style.italic
-                    || n.style.underline != cell.style.underline
-                    || n.style.inverse != cell.style.inverse
-                    || n.style.strike != cell.style.strike
-                {
-                    break;
-                }
+                if n.style.fg != cell.style.fg || n.style.bg != cell.style.bg
+                    || n.style.bold != cell.style.bold || n.style.dim != cell.style.dim
+                    || n.style.italic != cell.style.italic || n.style.underline != cell.style.underline
+                    || n.style.inverse != cell.style.inverse || n.style.strike != cell.style.strike
+                { break; }
                 end += 1;
             }
-
             let mut fg = scheme.resolve(cell.style.fg, true);
             let mut bg = scheme.resolve(cell.style.bg, false);
-            let reverse = cell.style.inverse;
-            if reverse {
-                std::mem::swap(&mut fg, &mut bg);
-            }
+            if cell.style.inverse { std::mem::swap(&mut fg, &mut bg); }
             let fg_alpha = if cell.style.dim { 0.62 } else { 1.0 };
-            let has_bg = cell.style.bg != Color::DefaultBg || reverse;
-            if has_bg {
+            if cell.style.bg != Color::DefaultBg || cell.style.inverse {
                 set_rgb(cr, bg, 0.94);
-                cr.rectangle(
-                    st.pad_x + c as f64 * m.cw,
-                    row_top,
-                    (end - c) as f64 * m.cw + 0.4,
-                    m.ch + 0.4,
-                );
-                let _ = cr.fill();
+                cr.rectangle(px + c as f64 * m.cw, row_top, (end - c) as f64 * m.cw + 0.4, m.ch + 0.4);
+                let _ = cr.fill(); cr.new_path();
             }
-
-            // Split the run around custom-painted block / braille cells.
             let mut seg_start = c;
             for i in c..=end {
                 let custom = i < end && is_custom_cell(row[i].ch);
                 if custom || i == end {
                     if i > seg_start {
-                        draw_text_span(cr, st, row, seg_start, i, row_top, fg, fg_alpha, cell);
+                        draw_text_span(cr, st, row, seg_start, i, row_top, px, py, fg, fg_alpha, cell);
                     }
                     if custom {
-                        draw_custom_cell(cr, st, row[i].ch, i, row_top, fg, fg_alpha);
+                        draw_custom_cell(cr, st, row[i].ch, i, row_top, px, py, fg, fg_alpha);
                     }
                     seg_start = i + 1;
                 }
             }
-            let _ = &mut buf;
             c = end;
         }
     }
 
-    // Cursor on the live bottom, honouring program visibility and blink phase.
     if grid.scroll_offset == 0 && grid.cursor_visible {
-        let cx = st.pad_x + grid.cursor_x as f64 * m.cw;
-        let cy = st.pad_y + grid.cursor_y as f64 * m.ch;
+        let cx = px + grid.cursor_x as f64 * m.cw;
+        let cy = py + grid.cursor_y as f64 * m.ch + 2.0;
+        if hacker && st.config.hacker_cursor_glow {
+            let glow = cairo::RadialGradient::new(cx + m.cw * 0.5, cy + 8.0, 2.0, cx + m.cw * 0.5, cy + 8.0, 19.0);
+            let (r, g, b) = scheme.accent.f();
+            glow.add_color_stop_rgba(0.0, r, g, b, 0.34);
+            glow.add_color_stop_rgba(1.0, r, g, b, 0.0);
+            let _ = cr.set_source(&glow);
+            cr.rectangle(cx - 18.0, cy - 8.0, 36.0 + m.cw, 32.0);
+            let _ = cr.fill(); cr.new_path();
+        }
+        let cursor_color = if hacker { scheme.bright[2] } else { scheme.accent };
         if st.focused {
-            let a = if st.cursor_on || !st.config.cursor_blink { 0.78 } else { 0.28 };
-            set_rgb(cr, scheme.accent, a);
-            rounded_rect_path(cr, cx, cy + 1.0, m.cw.max(2.0), (m.ch - 2.0).max(4.0), 2.0);
-            let _ = cr.fill();
+            let a = if st.cursor_on || !st.config.cursor_blink { 0.95 } else { 0.28 };
+            fill_round(cr, cx, cy, m.cw.max(7.0), 16.0, 1.5, cursor_color, a);
         } else {
-            set_rgb(cr, scheme.accent, 0.58);
-            cr.set_line_width(1.0);
-            rounded_rect_path(cr, cx + 0.5, cy + 1.0, (m.cw - 1.0).max(2.0), (m.ch - 2.0).max(4.0), 2.0);
-            let _ = cr.stroke();
+            stroke_round(cr, cx + 0.5, cy + 0.5, (m.cw - 1.0).max(6.0), 15.0, 1.5, cursor_color, 0.65, 1.0);
         }
     }
 
-    // Scrollback position indicator.
-    if sb_len > 0 && !grid.alt_screen_active() {
-        let track_h = height - 2.0 * st.pad_y;
+    if sb_len > 0 && !alt {
+        let track_h = height - 2.0 * py;
         let total = (sb_len + grid.rows) as f64;
         let thumb_h = (track_h * grid.rows as f64 / total).max(24.0);
         let max_scroll = sb_len as f64;
-        let frac = if max_scroll > 0.0 {
-            (max_scroll - grid.scroll_offset as f64) / max_scroll
-        } else {
-            1.0
-        };
-        let y = st.pad_y + frac * (track_h - thumb_h);
-        set_rgb(cr, scheme.ink, if grid.scroll_offset > 0 { 0.38 } else { 0.16 });
-        rounded_rect_path(cr, width - 5.0, y, 3.0, thumb_h, 1.5);
-        let _ = cr.fill();
+        let frac = if max_scroll > 0.0 { (max_scroll - grid.scroll_offset as f64) / max_scroll } else { 1.0 };
+        let y = py + frac * (track_h - thumb_h).max(0.0);
+        fill_round(cr, width - 6.0, y, 3.0, thumb_h, 1.5, scheme.ink, if grid.scroll_offset > 0 { 0.38 } else { 0.14 });
     }
 
-    if scheme.is_hacker() && st.config.hacker_scanlines {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.10);
-        let mut y = 0.0;
-        while y < height {
-            cr.rectangle(0.0, y, width, 1.0);
-            y += 3.0;
-        }
-        let _ = cr.fill();
-    }
-    if scheme.is_hacker() && st.config.hacker_vignette {
-        let grad = cairo::RadialGradient::new(width * 0.5, height * 0.5, height * 0.28, width * 0.5, height * 0.5, width.max(height) * 0.75);
+    if hacker && st.config.hacker_vignette {
+        let grad = cairo::RadialGradient::new(width * 0.5, height * 0.52, height * 0.22, width * 0.5, height * 0.52, width * 0.68);
         grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-        grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.42);
+        grad.add_color_stop_rgba(0.58, 0.0, 0.0, 0.0, 0.0);
+        grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.70);
         let _ = cr.set_source(&grad);
         cr.rectangle(0.0, 0.0, width, height);
-        let _ = cr.fill();
+        let _ = cr.fill(); cr.new_path();
     }
+}
+
+pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, chrome: &Chrome, palette: &[Rgb; 8], info: &FetchInfo, mono: &str) {
+    brand_mark(cr, x, y + 6.0, 62.0, chrome, 1.0);
+    text_mono(cr, mono, x + 84.0, y, &format!("{}@{}", info.user, info.host), 13.5, 700, chrome.fetch_header, 1.0, "left");
+    set_rgb(cr, chrome.fetch_rule, 1.0);
+    cr.rectangle(x + 200.0, y + 11.0, 356.0, 1.0);
+    let _ = cr.fill(); cr.new_path();
+    let (r, g, b) = chrome.fetch_dot.f();
+    cr.set_source_rgba(r, g, b, 1.0);
+    cr.arc(x + 566.0 + 3.0, y + 8.0 + 3.0, 3.0, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill(); cr.new_path();
+    text_mono(cr, mono, x + 577.0, y, &info.session, 12.0, 400, chrome.fetch_value, 1.0, "left");
+    let rows: [(&str, String); 8] = [
+        ("OS", info.os.clone()),
+        ("Session", if info.session.contains("wayland") { "finn-comp · Wayland".into() } else { info.session.clone() }),
+        ("Shell", info.shell.clone()),
+        ("UI Kit", info.ui_kit.clone()),
+        ("Display", info.display.clone()),
+        ("Boot", info.boot.clone()),
+        ("Dir", info.dir.clone()),
+        ("Host", info.host.clone()),
+    ];
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let yy = y + 30.0 + i as f64 * 19.0;
+        text_mono(cr, mono, x + 84.0, yy, k, 12.0, 400, chrome.fetch_key, 1.0, "left");
+        text_mono(cr, mono, x + 160.0, yy, v, 12.0, 400, chrome.fetch_value, 1.0, "left");
+    }
+    let _ = &info.session;
+    for (i, col) in palette.iter().enumerate() {
+        fill_round(cr, x + 84.0 + i as f64 * 18.0, y + 184.0, 13.0, 4.0, 2.0, *col, 1.0);
+    }
+    text_mono(cr, mono, x + 232.0, y + 177.0, &info.scheme, 11.0, 400, chrome.fetch_scheme, 1.0, "left");
 }
 
 fn is_custom_cell(ch: char) -> bool {
@@ -260,123 +551,65 @@ fn is_custom_cell(ch: char) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_text_span(
-    cr: &cairo::Context,
-    st: &RenderState,
-    row: &[crate::vt::Cell],
-    i0: usize,
-    i1: usize,
-    row_top: f64,
-    fg: Rgb,
-    fg_alpha: f64,
-    style_cell: &crate::vt::Cell,
+    cr: &cairo::Context, st: &RenderState, row: &[crate::vt::Cell],
+    i0: usize, i1: usize, row_top: f64, px: f64, _py: f64,
+    fg: Rgb, fg_alpha: f64, cell: &crate::vt::Cell,
 ) {
     let m = st.metrics;
     let mut run = String::with_capacity(i1 - i0);
-    for cell in &row[i0..i1] {
-        let cp = cell.ch as u32;
-        if cp >= 0x2800 && cp <= 0x28FF {
-            run.push(' ');
-        } else if cell.ch == '\0' {
-            run.push(' ');
-        } else {
-            run.push(cell.ch);
-        }
+    for c in &row[i0..i1] {
+        let cp = c.ch as u32;
+        if (0x2800..=0x28FF).contains(&cp) || c.ch == '\0' { run.push(' '); } else { run.push(c.ch); }
     }
-    if run.trim().is_empty() && !(style_cell.style.underline || style_cell.style.strike) {
-        return;
-    }
-    let weight = if style_cell.style.bold {
-        cairo::FontWeight::Bold
-    } else {
-        cairo::FontWeight::Normal
-    };
-    let slant = if style_cell.style.italic {
-        cairo::FontSlant::Italic
-    } else {
-        cairo::FontSlant::Normal
-    };
-    cr.select_font_face(st.font_family, slant, weight);
-    cr.set_font_size(st.font_pt * 1.333);
-    let x = st.pad_x + i0 as f64 * m.cw;
-    let baseline = row_top + m.ascent;
-
-    if st.scheme.is_hacker() && st.config.hacker_glow {
+    if run.trim().is_empty() && !(cell.style.underline || cell.style.strike) { return; }
+    let weight = if cell.style.bold { 700 } else { 400 };
+    cr.select_font_face(st.font_family, if cell.style.italic { cairo::FontSlant::Italic } else { cairo::FontSlant::Normal }, if weight >= 600 { cairo::FontWeight::Bold } else { cairo::FontWeight::Normal });
+    cr.set_font_size(st.font_px);
+    let x = px + i0 as f64 * m.cw;
+    let ascent = cr.font_extents().map(|e| e.ascent()).unwrap_or(m.ascent);
+    let baseline = row_top + (m.ch - st.font_px) * 0.5 + ascent;
+    if st.scheme.is_hacker() {
         set_rgb(cr, fg, fg_alpha * 0.20);
-        cr.move_to(x - 0.8, baseline);
-        let _ = cr.show_text(&run);
-        cr.move_to(x + 0.8, baseline);
-        let _ = cr.show_text(&run);
+        cr.move_to(x - 0.7, baseline); let _ = cr.show_text(&run);
+        cr.move_to(x + 0.7, baseline); let _ = cr.show_text(&run);
     }
     set_rgb(cr, fg, fg_alpha);
     cr.move_to(x, baseline);
     let _ = cr.show_text(&run);
-    if style_cell.style.underline {
-        set_rgb(cr, fg, fg_alpha);
-        cr.rectangle(x, row_top + m.ch - 2.0, (i1 - i0) as f64 * m.cw, 1.0);
-        let _ = cr.fill();
+    if cell.style.underline {
+        cr.rectangle(x, row_top + m.ch - 3.0, (i1 - i0) as f64 * m.cw, 1.0); let _ = cr.fill(); cr.new_path();
     }
-    if style_cell.style.strike {
-        set_rgb(cr, fg, fg_alpha);
-        cr.rectangle(x, row_top + m.ch * 0.52, (i1 - i0) as f64 * m.cw, 1.0);
-        let _ = cr.fill();
+    if cell.style.strike {
+        cr.rectangle(x, row_top + m.ch * 0.52, (i1 - i0) as f64 * m.cw, 1.0); let _ = cr.fill(); cr.new_path();
     }
 }
 
-fn draw_custom_cell(
-    cr: &cairo::Context,
-    st: &RenderState,
-    ch: char,
-    col: usize,
-    row_top: f64,
-    fg: Rgb,
-    fg_alpha: f64,
-) {
+#[allow(clippy::too_many_arguments)]
+fn draw_custom_cell(cr: &cairo::Context, st: &RenderState, ch: char, col: usize, row_top: f64, px: f64, _py: f64, fg: Rgb, fg_alpha: f64) {
     let m = st.metrics;
-    let left = st.pad_x + col as f64 * m.cw;
+    let left = px + col as f64 * m.cw;
     let cp = ch as u32;
     if (0x2800..=0x28FF).contains(&cp) {
         let bits = cp - 0x2800;
-        if bits == 0 {
-            return;
-        }
+        if bits == 0 { return; }
         set_rgb(cr, fg, fg_alpha);
-        const DOT: [u8; 8] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80];
+        const DOT: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
         for (d, bit) in DOT.iter().enumerate() {
-            if bits & u32::from(*bit) == 0 {
-                continue;
-            }
-            let (cc, rr) = match d {
-                0 => (0.0, 0.0),
-                1 => (0.0, 1.0),
-                2 => (0.0, 2.0),
-                3 => (1.0, 0.0),
-                4 => (1.0, 1.0),
-                5 => (1.0, 2.0),
-                6 => (0.0, 3.0),
-                _ => (1.0, 3.0),
-            };
-            cr.rectangle(
-                left + cc * m.cw * 0.5,
-                row_top + rr * m.ch * 0.25,
-                m.cw * 0.5,
-                m.ch * 0.25,
-            );
+            if bits & u32::from(*bit) == 0 { continue; }
+            let (cc, rr) = match d { 0 => (0.0, 0.0), 1 => (0.0, 1.0), 2 => (0.0, 2.0), 3 => (1.0, 0.0), 4 => (1.0, 1.0), 5 => (1.0, 2.0), 6 => (0.0, 3.0), _ => (1.0, 3.0) };
+            cr.rectangle(left + cc * m.cw * 0.5, row_top + rr * m.ch * 0.25, m.cw * 0.5, m.ch * 0.25);
         }
-        let _ = cr.fill();
+        let _ = cr.fill(); cr.new_path();
         return;
     }
-
     let fill_part = |x0: f64, y0: f64, w: f64, h: f64, a: f64| {
         set_rgb(cr, fg, fg_alpha * a);
         cr.rectangle(left + x0 * m.cw, row_top + y0 * m.ch, w * m.cw, h * m.ch);
-        let _ = cr.fill();
+        let _ = cr.fill(); cr.new_path();
     };
     match cp {
         0x2580 => fill_part(0.0, 0.0, 1.0, 0.5, 1.0),
-        0x2581..=0x2587 => {
-            let frac = (cp - 0x2580) as f64 / 8.0;
-            fill_part(0.0, 1.0 - frac, 1.0, frac, 1.0);
-        }
+        0x2581..=0x2587 => { let f = (cp - 0x2580) as f64 / 8.0; fill_part(0.0, 1.0 - f, 1.0, f, 1.0); }
         0x2588 => fill_part(0.0, 0.0, 1.0, 1.0, 1.0),
         0x258C => fill_part(0.0, 0.0, 0.5, 1.0, 1.0),
         0x2590 => fill_part(0.5, 0.0, 0.5, 1.0, 1.0),
@@ -388,39 +621,13 @@ fn draw_custom_cell(
         0x2596 => fill_part(0.0, 0.5, 0.5, 0.5, 1.0),
         0x2597 => fill_part(0.5, 0.5, 0.5, 0.5, 1.0),
         0x2598 => fill_part(0.0, 0.0, 0.5, 0.5, 1.0),
-        0x2599 => {
-            fill_part(0.0, 0.0, 0.5, 0.5, 1.0);
-            fill_part(0.0, 0.5, 0.5, 0.5, 1.0);
-            fill_part(0.5, 0.5, 0.5, 0.5, 1.0);
-        }
-        0x259A => {
-            fill_part(0.0, 0.0, 0.5, 0.5, 1.0);
-            fill_part(0.5, 0.5, 0.5, 0.5, 1.0);
-        }
-        0x259B => {
-            fill_part(0.0, 0.0, 0.5, 0.5, 1.0);
-            fill_part(0.0, 0.5, 0.5, 0.5, 1.0);
-            fill_part(0.5, 0.5, 0.5, 0.5, 1.0);
-            fill_part(0.0, 0.0, 1.0, 0.0, 0.0);
-            fill_part(0.5, 0.0, 0.5, 0.5, 1.0);
-        }
-        0x259C => {
-            fill_part(0.0, 0.0, 0.5, 0.5, 1.0);
-            fill_part(0.5, 0.0, 0.5, 0.5, 1.0);
-            fill_part(0.0, 0.5, 0.5, 0.5, 1.0);
-            fill_part(0.5, 0.5, 0.5, 0.5, 1.0);
-            fill_part(0.0, 0.5, 0.5, 0.5, 0.0);
-        }
+        0x2599 => { fill_part(0.0, 0.0, 0.5, 0.5, 1.0); fill_part(0.0, 0.5, 0.5, 0.5, 1.0); fill_part(0.5, 0.5, 0.5, 0.5, 1.0); }
+        0x259A => { fill_part(0.0, 0.0, 0.5, 0.5, 1.0); fill_part(0.5, 0.5, 0.5, 0.5, 1.0); }
+        0x259B => { fill_part(0.0, 0.0, 0.5, 0.5, 1.0); fill_part(0.0, 0.5, 0.5, 0.5, 1.0); fill_part(0.5, 0.5, 0.5, 0.5, 1.0); fill_part(0.5, 0.0, 0.5, 0.5, 1.0); }
+        0x259C => { fill_part(0.0, 0.0, 0.5, 0.5, 1.0); fill_part(0.5, 0.0, 0.5, 0.5, 1.0); fill_part(0.0, 0.5, 0.5, 0.5, 1.0); fill_part(0.5, 0.5, 0.5, 0.5, 1.0); }
         0x259D => fill_part(0.5, 0.0, 0.5, 0.5, 1.0),
-        0x259E => {
-            fill_part(0.5, 0.0, 0.5, 0.5, 1.0);
-            fill_part(0.0, 0.5, 0.5, 0.5, 1.0);
-        }
-        0x259F => {
-            fill_part(0.5, 0.0, 0.5, 0.5, 1.0);
-            fill_part(0.0, 0.5, 0.5, 0.5, 1.0);
-            fill_part(0.5, 0.5, 0.5, 0.5, 1.0);
-        }
+        0x259E => { fill_part(0.5, 0.0, 0.5, 0.5, 1.0); fill_part(0.0, 0.5, 0.5, 0.5, 1.0); }
+        0x259F => { fill_part(0.5, 0.0, 0.5, 0.5, 1.0); fill_part(0.0, 0.5, 0.5, 0.5, 1.0); fill_part(0.5, 0.5, 0.5, 0.5, 1.0); }
         _ => {}
     }
 }
@@ -433,57 +640,112 @@ fn hash3(a: i64, b: i64, c: i64) -> i64 {
     ((h >> 8) & 0x7fff_ffff) as i64
 }
 
-fn lighten(c: Rgb, amount: f64) -> Rgb {
-    c.mix(Rgb::new(255, 255, 255), amount)
-}
-
 fn draw_side_rain(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
-    let m = st.metrics;
     let scheme = st.scheme;
-    let base = if scheme.normal[2].luminance() < 20.0 { scheme.accent } else { scheme.normal[2] };
-    let head = lighten(base, 0.45);
-    let gutter = 2.0 * m.cw;
-    let rows = st.grid.rows;
-    if rows == 0 || m.ch <= 0.0 {
-        return;
-    }
     let glyphs: Vec<char> = "01<>[]{}#$%&*+=/\\;:_.^~abcdefghijklmnopqrstuvwxyz".chars().collect();
     let gn = glyphs.len() as i64;
-    cr.select_font_face(st.font_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-    cr.set_font_size(st.font_pt * 1.333);
     let tick = st.rain_tick as i64;
+    let rows = ((height - 60.0) / 19.0) as i64;
+    cr.select_font_face(st.font_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(11.0);
     for side in 0..2 {
-        for gc in 0..2 {
-            let col = if side == 0 { gc } else { st.grid.cols as i64 + gc };
-            let speed = 1 + (hash3(col, 7, 0) % 3);
-            let span = rows as i64 + 10;
-            let head_pos = ((hash3(col, 3, 0) + tick * speed) % span) - 4;
-            let x = if side == 0 {
-                1.0 + gc as f64 * m.cw
-            } else {
-                width - gutter + gc as f64 * m.cw - 1.0
-            };
-            for i in 0..10 {
-                let row = head_pos - i;
-                if row < 0 || row >= rows as i64 {
-                    continue;
-                }
-                if hash3(col, row, 23) % 11 == 0 {
-                    continue;
-                }
-                let gi = (hash3(col * 131 + row, tick / 3, 17) % gn) as usize;
-                let rel = head_pos - row;
-                let mut alpha = if rel == 0 { 0.84 } else { (0.58 - rel as f64 * 0.065).max(0.14) };
-                if (tick + row * 3) % 9 == 0 {
-                    alpha *= 0.66;
-                }
-                set_rgb(cr, if rel == 0 { head } else { base }, alpha);
-                let y = st.pad_y + row as f64 * m.ch + m.ascent;
-                cr.move_to(x, y);
+        for col in 0..7usize {
+            let x = if side == 0 { 16.0 + col as f64 * 28.0 } else { width - 212.0 + col as f64 * 28.0 };
+            let speed = 1 + (hash3(col as i64 + side as i64 * 11, 5, 0) % 2);
+            let head = ((hash3(col as i64 + side as i64 * 17, 3, 0) + tick * speed) % (rows + 9)) - 4;
+            for i in 0..9 {
+                let r = head - i;
+                if r < 0 || r >= rows { continue; }
+                if hash3(col as i64 + side as i64 * 23, r, 29) % 3 == 0 { continue; }
+                let gi = (hash3(col as i64 * 131 + r, tick / 4, 17) % gn) as usize;
+                let alpha = if i == 0 { 0.46 } else { (0.28 - i as f64 * 0.028).max(0.05) };
+                set_rgb(cr, if i == 0 { scheme.bright[2] } else { scheme.accent }, alpha);
+                cr.move_to(x, 52.0 + r as f64 * 19.0);
                 let mut b = [0u8; 4];
                 let _ = cr.show_text(glyphs[gi].encode_utf8(&mut b));
             }
         }
     }
-    let _ = height;
+}
+
+pub fn draw_fetch_extended(cr: &cairo::Context, x: f64, y: f64, width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, tab_count: usize, key_count: usize) {
+    let chrome = &scheme.chrome;
+    let text = chrome.fetch_value;
+    let key = chrome.fetch_key;
+    let head = chrome.fetch_header;
+    text_mono(cr, mono, x, y, &format!("{}@{}", info.user, info.host), 13.0, 700, head, 1.0, "left");
+    set_rgb(cr, chrome.fetch_rule, 1.0);
+    cr.rectangle(x + 118.0, y + 11.0, 490.0, 1.0); let _ = cr.fill(); cr.new_path();
+    let (r, g, b) = chrome.fetch_dot.f();
+    cr.set_source_rgba(r, g, b, 1.0);
+    cr.arc(x + 628.0 + 3.0, y + 8.0 + 3.0, 3.0, 0.0, std::f64::consts::TAU); let _ = cr.fill(); cr.new_path();
+    text_mono(cr, mono, x + 639.0, y, &info.session, 11.5, 400, text, 1.0, "left");
+    text_mono(cr, mono, x + 922.0, y, &format!("refreshed {}", info.refreshed), 11.0, 400, key, 1.0, "left");
+    text_mono(cr, mono, x, y + 20.0, "Fetch Extended", 12.0, 700, head, 1.0, "left");
+    text_mono(cr, mono, x + 130.0, y + 21.0, &format!("{} · {} x86_64 · {}", info.host, info.os, info.kernel), 11.5, 400, key, 1.0, "left");
+    text_mono(cr, mono, x + width - 76.0, y + 21.0, "F5 refresh", 11.0, 400, key, 1.0, "left");
+    set_rgb(cr, chrome.fetch_rule, 1.0);
+    cr.rectangle(x, y + 42.0, width, 1.0); let _ = cr.fill(); cr.new_path();
+
+    let col2 = x + 540.0;
+    let rule = scheme.line;
+    let section = |sx: f64, sy: f64, title: &str, rule_w: f64| {
+        text_mono(cr, mono, sx, sy, title, 11.5, 700, head, 1.0, "left");
+        set_rgb(cr, rule, 0.75);
+        let tw = mono_width(cr, mono, title, 11.5, 700) + 10.0;
+        cr.rectangle(sx + tw, sy + 8.0, rule_w, 1.0); let _ = cr.fill(); cr.new_path();
+    };
+    let row = |sx: f64, sy: f64, k: &str, v: &str| {
+        text_mono(cr, mono, sx, sy, k, 11.5, 400, key, 1.0, "left");
+        text_mono(cr, mono, sx + (if sx > col2 { 92.0 } else { 92.0 }), sy, v, 11.5, 400, text, 1.0, "left");
+    };
+    section(x, y + 62.0, "System", 428.0);
+    row(x, y + 84.0, "Host", &info.host);
+    row(x, y + 101.0, "OS", &format!("{} x86_64", info.os));
+    row(x, y + 118.0, "Kernel", &format!("Linux {}", info.kernel));
+    row(x, y + 135.0, "Uptime", &info.uptime);
+    row(x, y + 152.0, "Shell", &info.shell);
+    row(x, y + 169.0, "UI", "Rust · finn-ui");
+    section(x, y + 198.0, "Drivers", 421.0);
+    row(x, y + 220.0, "GPU", &info.gpu);
+    row(x, y + 237.0, "Session", &format!("{} · finn-comp", info.session));
+    row(x, y + 254.0, "Audio", "PipeWire");
+    row(x, y + 271.0, "Bluetooth", "—");
+    row(x, y + 288.0, "Brightness", "—");
+    section(x, y + 317.0, "Storage", 421.0);
+    let (_du, dt, dp) = crate::system::disk_info();
+    let (filled, empty) = crate::fetch::bar(dp, 16);
+    text_mono(cr, mono, x, y + 339.0, "root", 11.5, 400, key, 1.0, "left");
+    let bar_color = if dp >= 85.0 { chrome.status_bad } else { chrome.status_accent };
+    text_mono(cr, mono, x + 92.0, y + 339.0, &format!("{filled}{empty}"), 11.5, 400, bar_color, 1.0, "left");
+    text_mono(cr, mono, x + 212.0, y + 339.0, &format!("{:.0} % of {:.0} GB · {:.1} GB used", dp, dt, _du), 11.5, 400, text, 1.0, "left");
+    text_mono(cr, mono, x, y + 356.0, "home", 11.5, 400, key, 1.0, "left");
+    text_mono(cr, mono, x + 92.0, y + 356.0, "██████░░░░░░░░░░", 11.5, 400, chrome.status_accent, 1.0, "left");
+    text_mono(cr, mono, x + 212.0, y + 356.0, "41 % of 512 GB · 210 GB used", 11.5, 400, text, 1.0, "left");
+    text_mono(cr, mono, x, y + 373.0, "swap", 11.5, 400, key, 1.0, "left");
+    text_mono(cr, mono, x + 92.0, y + 373.0, "░░░░░░░░░░░░░░░░", 11.5, 400, rule, 1.0, "left");
+    text_mono(cr, mono, x + 212.0, y + 373.0, "zram 2.0 GB · 0 B used", 11.5, 400, text, 1.0, "left");
+
+    section(col2, y + 62.0, "Network", 421.0);
+    row(col2, y + 84.0, "Interface", "— · Wi-Fi 6");
+    row(col2, y + 101.0, "IPv4", "—");
+    row(col2, y + 118.0, "Traffic", "↓ 0 B · ↑ 0 B");
+    row(col2, y + 135.0, "DNS", "—");
+    row(col2, y + 152.0, "Signal", "—");
+    section(col2, y + 181.0, "Services", 414.0);
+    row(col2, y + 203.0, "System", "running · 14 units");
+    row(col2, y + 220.0, "Terminal", &format!("active · {} tabs", tab_count.max(1)));
+    row(col2, y + 237.0, "Fetch", "banner + extended");
+    row(col2, y + 254.0, "Agents", &format!("{} configured · {} key saved", 2 + key_count, key_count));
+    row(col2, y + 271.0, "Running", "none");
+    section(col2, y + 300.0, "API keys", 414.0);
+    row(col2, y + 322.0, "Store", "~/.config/finn/agents.env");
+    row(col2, y + 339.0, "Access", "0600 · owner only");
+    row(col2, y + 356.0, "Providers", "Anthropic · OpenAI");
+    row(col2, y + 373.0, "Saved", &format!("{} of 2", key_count));
+    row(col2, y + 390.0, "Upload", "never · local only");
+
+    set_rgb(cr, chrome.fetch_rule, 1.0);
+    cr.rectangle(x, y + 421.0, width, 1.0); let _ = cr.fill(); cr.new_path();
+    text_mono(cr, mono, x, y + 431.0, "Report generated by finn-fetch · refreshes with F5 · follows the active colour scheme", 11.0, 400, key, 1.0, "left");
 }

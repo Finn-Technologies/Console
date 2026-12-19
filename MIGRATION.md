@@ -38,8 +38,8 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
    notifications, close-last-tab / close-window alerts.
 6. **Appearance, settings, hacker panel** — live swatches, fonts, size,
    Black/Blurred background + transparency, blink, copy-on-select, hacker
-   effects, settings pages (Appearance, Tabs, Status bar, Fetch, Behaviour,
-   Configuration), custom-theme reload.
+   effects, standalone Settings window (Appearance, Tabs, Status bar, API
+   Keys + provider modal, Fetch, Behaviour, Configuration), custom-theme reload.
 7. **Fetch** — flat fastfetch-style banner drawn on the canvas (width-safe
    CPU shortening for split panes), F5 Fetch Extended two-column report,
    fetch settings, external auto-fetch silenced (`banner=0` in `fetch.conf`).
@@ -49,8 +49,8 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
 
 ## 3. Verification
 
-- `cargo test -p finn-terminal` → **17 passed**.
-- `cargo build --release -p finn-terminal` → ok (`2.8M` binary).
+- `cargo test -p finn-terminal` → **15 passed**.
+- `cargo build --release -p finn-terminal` → ok (`1.0M` release binary).
 - VM checks (Wayland, 1920×1080, FINN runtime): default banner/prompt/status,
   scrollback search for `bash` (`1/1` match highlighted), split screen with
   two PTYs and broadcast hint, Settings modal, Appearance panel (swatches,
@@ -64,7 +64,8 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
   app is gone.
 - **Fetch rain** (0/1/2) is persisted to `fetch.conf` for the external
   `finn-fetch`; the built-in flat banner is static by design.
-- **Design-only frames** (API keys / add provider modal) were not part of the
-  existing terminal feature set and are not implemented.
+- **API Keys page** manages the key list only (`agents.env`, mode 0600); it
+  never validates a key online, and there is no AI assistant command in the
+  terminal.
 - The OS-level **Global Menu** belongs to the compositor/shell; terminal-level
   menus live in `☰`, `⋯`, tab context and terminal context popovers.

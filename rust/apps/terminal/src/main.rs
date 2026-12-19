@@ -10,6 +10,7 @@ mod config;
 mod fetch;
 mod pty;
 mod render;
+mod settings;
 mod state;
 mod system;
 mod terminal;

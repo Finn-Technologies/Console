@@ -97,6 +97,7 @@ pub struct TerminalGrid {
     wrap_pending: bool,
     pub title: String,
     pub dirty: bool,
+    pub clear_count: u64,
     pending_color_query: Option<u8>,
     pending_clipboard: Option<String>,
 }
@@ -131,6 +132,7 @@ impl TerminalGrid {
             wrap_pending: false,
             title: "Terminal".into(),
             dirty: true,
+            clear_count: 0,
             pending_color_query: None,
             pending_clipboard: None,
         }
@@ -627,6 +629,7 @@ impl TerminalGrid {
                     for y in 0..self.rows {
                         self.clear_line_range(y, 0, self.cols);
                     }
+                    self.clear_count = self.clear_count.wrapping_add(1);
                     if p0 == 3 {
                         self.scrollback.clear();
                         self.scroll_offset = 0;
