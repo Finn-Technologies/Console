@@ -90,14 +90,15 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
     overlay_canvas.set_no_show_all(true);
 
     let cfg = config::Config::load();
-    let schemes = theme::load_schemes();
-    let font_family = if !cfg.font_family.is_empty() && config::monospace_fonts().iter().any(|f| f == &cfg.font_family) {
-        cfg.font_family.clone()
+    let schemes = theme::load_schemes_for(&cfg);
+    let font_family = if config::valid_font_family(&cfg.font_family) {
+        cfg.font_family.trim().to_owned()
     } else { config::preferred_mono_font() };
     let font_size = cfg.font_size as f64;
     let mut cfg = cfg;
     cfg.font_family = font_family.clone();
     let fetch_info = fetch::collect(&schemes.get(cfg.color_scheme.max(0) as usize).unwrap_or(&schemes[0]));
+    let initial_split_ratio = cfg.split_ratio;
     let window = glass.window().clone();
     let state = AppState {
         config: cfg,
@@ -122,6 +123,7 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
         overlay: OverlayState::None,
         menu_hover: None,
         font_menu_open: false,
+        scheme_page: 0,
         prev_font: if font_family == config::hacker_mono_font() { config::preferred_mono_font() } else { font_family.clone() },
         toasts: Vec::new(),
         fetch_info,
@@ -133,7 +135,7 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
         allow_close: false,
         start_dir,
         rain_tick: 0,
-        split_ratio: 0.5,
+        split_ratio: initial_split_ratio,
         drag_tab: None,
         anim_running: Cell::new(false),
         rail_hover: None,
@@ -335,8 +337,13 @@ pub fn start(app: &Rc<RefCell<AppState>>) {
     {
         let a = app.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(125), move || {
-            let hacker = { let s = a.borrow(); s.current_scheme().is_hacker() };
-            if hacker {
+            let animate = {
+                let s = a.borrow();
+                let hacker = s.current_scheme().is_hacker();
+                hacker || s.config.rain_all_themes
+                    || (s.config.effects_all_themes && (s.config.hacker_wanderband || s.config.hacker_glitch))
+            };
+            if animate {
                 {
                     let mut s = a.borrow_mut();
                     s.rain_tick = s.rain_tick.wrapping_add(1);
@@ -458,9 +465,9 @@ fn select_tab(app: &Rc<RefCell<AppState>>, id: u64) {
 }
 
 fn show_active(app: &Rc<RefCell<AppState>>) {
-    let (content, tabs, sl, sr, active_id) = {
+    let (content, tabs, sl, sr, active_id, split_ratio) = {
         let s = app.borrow();
-        (s.content_holder.clone(), s.tabs.clone(), s.split_left, s.split_right, s.active_id)
+        (s.content_holder.clone(), s.tabs.clone(), s.split_left, s.split_right, s.active_id, s.config.split_ratio.clamp(0.15, 0.85))
     };
     for tab in &tabs {
         let area = tab.borrow().area.clone();
@@ -489,7 +496,7 @@ fn show_active(app: &Rc<RefCell<AppState>>) {
             paned.pack2(&ra, true, true);
             let inited = Rc::new(Cell::new(false));
             paned.connect_size_allocate(move |p, alloc| {
-                if !inited.replace(true) { p.set_position(alloc.width() / 2); }
+                if !inited.replace(true) { p.set_position((alloc.width() as f64 * split_ratio) as i32); }
             });
             paned.set_position(520);
             content.pack_start(&paned, true, true, 0);
@@ -669,8 +676,8 @@ pub(crate) fn reload_config_from_disk(app: &Rc<RefCell<AppState>>, notify_user: 
     {
         let mut s = app.borrow_mut();
         let old = s.config.clone();
-        let family = if !fresh.font_family.is_empty() && config::monospace_fonts().iter().any(|f| f == &fresh.font_family) {
-            fresh.font_family.clone()
+        let family = if config::valid_font_family(&fresh.font_family) {
+            fresh.font_family.trim().to_owned()
         } else { config::preferred_mono_font() };
         let mut next = fresh;
         next.font_family = family.clone();
@@ -680,7 +687,7 @@ pub(crate) fn reload_config_from_disk(app: &Rc<RefCell<AppState>>, notify_user: 
             s.font_family = family;
             s.font_size = next.font_size as f64;
             s.config = next;
-            s.schemes = crate::theme::load_schemes();
+            s.schemes = crate::theme::load_schemes_for(&s.config);
             s.broadcast = s.config.broadcast;
             changed = true;
         }
@@ -1703,13 +1710,21 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
     let item_h = if hacker { 28.0 } else { 30.0 };
     let row_step = if hacker { 31.0 } else { 35.0 };
     text_ui_vcenter(cr, px + 20.0, scheme_label_y, "Colour scheme", 11.5, 600, section, 0.95, "left");
-    let schemes: Vec<_> = app.schemes.iter().take(8).collect();
+    let page_count = ((app.schemes.len() + 7) / 8).max(1);
+    let page = app.scheme_page.min(page_count - 1);
+    if page_count > 1 {
+        let prev_x = px + 286.0; let next_x = px + 314.0;
+        text_ui_vcenter(cr, prev_x + 10.0, scheme_label_y, "‹", 18.0, 600, if page > 0 { ink } else { dim }, if page > 0 { 0.9 } else { 0.35 }, "center");
+        text_ui_vcenter(cr, next_x + 10.0, scheme_label_y, "›", 18.0, 600, if page + 1 < page_count { ink } else { dim }, if page + 1 < page_count { 0.9 } else { 0.35 }, "center");
+        text_ui_vcenter(cr, px + 303.0, scheme_label_y, &format!("{} / {}", page + 1, page_count), 9.5, 500, dim, 0.75, "center");
+    }
+    let schemes: Vec<_> = app.schemes.iter().skip(page * 8).take(8).collect();
     for (i, s) in schemes.iter().enumerate() {
         let col = i % 2;
         let row = i / 2;
         let x = px + if col == 0 { 16.0 } else { 184.0 };
         let y = grid_y + row as f64 * row_step;
-        let selected = i as i32 == app.config.color_scheme;
+        let selected = (page * 8 + i) as i32 == app.config.color_scheme;
         if selected {
             fill_round(cr, x, y, 160.0, item_h, 9.0, accent, if hacker { 0.13 } else { 0.14 });
             stroke_round(cr, x + 0.5, y + 0.5, 159.0, item_h - 1.0, 9.0, accent, 0.55, 1.2);
@@ -2388,14 +2403,30 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                         a.borrow().overlay_canvas.queue_draw();
                         return glib::Propagation::Stop;
                     }
-                    let n_schemes = a.borrow().schemes.len().min(8);
+                    let total_schemes = a.borrow().schemes.len();
+                    let page_count = ((total_schemes + 7) / 8).max(1);
+                    let page = a.borrow().scheme_page.min(page_count - 1);
+                    let scheme_label_y = py + if hacker { 55.0 } else { 57.0 };
+                    if page_count > 1 {
+                        if hit((px + 280.0, scheme_label_y - 12.0, 28.0, 24.0), x, y) {
+                            a.borrow_mut().scheme_page = page.saturating_sub(1);
+                            a.borrow().overlay_canvas.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                        if hit((px + 310.0, scheme_label_y - 12.0, 28.0, 24.0), x, y) {
+                            a.borrow_mut().scheme_page = (page + 1).min(page_count - 1);
+                            a.borrow().overlay_canvas.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                    }
                     let grid_y = py + if hacker { 70.0 } else { 75.0 };
                     let item_h = if hacker { 28.0 } else { 30.0 };
                     let row_step = if hacker { 31.0 } else { 35.0 };
+                    let n_schemes = total_schemes.saturating_sub(page * 8).min(8);
                     for i in 0..n_schemes {
                         let cx = px + if i % 2 == 0 { 16.0 } else { 184.0 };
                         let cy = grid_y + (i / 2) as f64 * row_step;
-                        if hit((cx, cy, 160.0, item_h), x, y) { set_scheme(&a, i as i32); return glib::Propagation::Stop; }
+                        if hit((cx, cy, 160.0, item_h), x, y) { set_scheme(&a, (page * 8 + i) as i32); return glib::Propagation::Stop; }
                     }
                     if hit((px + 16.0, font_field_y, 328.0, font_field_h), x, y) {
                         let mut s = a.borrow_mut();
@@ -2719,6 +2750,7 @@ pub(crate) fn open_appearance(app: &Rc<RefCell<AppState>>) {
     let mut s = app.borrow_mut();
     s.overlay = OverlayState::Appearance;
     s.font_menu_open = false;
+    s.scheme_page = (s.config.color_scheme.max(0) as usize) / 8;
     drop(s);
     sync_overlay(app);
 }

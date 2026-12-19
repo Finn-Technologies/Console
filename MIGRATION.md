@@ -187,3 +187,28 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
   with validation, comment preservation and atomic writes; argument validation
   restored for all MCP tools. Commit d07ebc9f on
   `feat/finn-mcp-terminal-config` (fork).
+
+
+## 10. Deep customisation, custom themes, rain everywhere, contrast guard
+
+- Config expanded to 80+ real keys with commented template: paddingX,
+  lineHeight, dimOpacity, cursorStyle/Color/Opacity, selectionColor/Opacity,
+  showScrollbar, scrollSpeed, splitRatio, fetchSysinfoAlways, contrastGuard,
+  rainAllThemes, rainFont/Size/Speed/Density/Opacity/Glyphs/Color/HeadColor,
+  effectsAllThemes, scanlineSpacing/Opacity, vignetteStrength,
+  wanderbandSpeed/Opacity, glitchInterval, cursorGlowRadius/Opacity,
+  customTheme + customBg/Panel/Line/Ink/Dim/Accent, customNormal/Bright/
+  Palette/Swatch for full custom themes in one file.
+- Rain works in every theme (side rain and Fetch rain); configurable font,
+  size, speed, column density, opacity, glyph set, trail/head colour. Effects
+  can opt into all themes and have numeric tuning.
+- Drop-in fonts: `~/.config/finn/fonts/*.ttf/.otf` are registered at startup
+  and listed automatically; any font family accepted in `fontFamily`.
+- Contrast guard lifts dark ANSI bright-black (e.g. shell prompt `\e[90m`),
+  dim text and palette colours to readable contrast; default dim opacity
+  raised to 0.78. Fixes dark prompt in normal/dark views.
+- Custom theme files accept panel/line/dim/accent/palette/swatch overrides;
+  Appearance scheme grid is pageable for unlimited custom themes.
+- Fixed inline-comment parser eating `#rrggbb` colour values (terminal + MCP).
+- 25 terminal tests, 5 Rust MCP tests, 6 Python MCP tests pass. FinnOS MCP
+  commits d07ebc9f, f98e055d, 6479f44c pushed to original FinnOS main.

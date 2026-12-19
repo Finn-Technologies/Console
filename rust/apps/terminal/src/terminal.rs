@@ -150,22 +150,21 @@ pub fn new_pane(app: &Rc<RefCell<AppState>>, id: u64) -> Rc<RefCell<Pane>> {
 
 pub fn resize_pane(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>, width: i32, height: i32) {
     if width < 20 || height < 20 { return; }
-    let (family, font_px, scheme_is_hacker, split, vertical) = {
+    let (family, font_px, split, vertical, line_height, padding_x, show_sysinfo) = {
         let s = app.borrow();
-        (s.font_family.clone(), s.font_size, s.current_scheme().is_hacker(), s.is_split(), s.config.tab_position == "vertical")
+        (s.font_family.clone(), s.font_size, s.is_split(), s.config.tab_position == "vertical",
+         s.config.line_height, s.config.padding_x, !s.config.show_status_bar || s.config.fetch_sysinfo_always)
     };
-    let _ = scheme_is_hacker;
     let metrics = match cairo::ImageSurface::create(cairo::Format::ARgb32, 16, 16) {
-        Ok(surf) => match cairo::Context::new(&surf) { Ok(cr) => render::measure(&cr, &family, font_px), Err(_) => default_metrics() },
+        Ok(surf) => match cairo::Context::new(&surf) { Ok(cr) => render::measure(&cr, &family, font_px, line_height), Err(_) => default_metrics() },
         Err(_) => default_metrics(),
     };
     let mut p = pane.borrow_mut();
     let alt = p.grid.borrow().alt_screen_active();
     let compact = split || width < 760;
     let show_banner = p.banner_visible && !alt;
-    let px = render::pad_x(split);
+    let px = render::pad_x(split, padding_x);
     let fscale = render::fetch_scale(font_px);
-    let show_sysinfo = !app.borrow().config.show_status_bar;
     let py = render::pad_y(show_banner, split, alt, vertical, compact, fscale, show_sysinfo);
     let cols = (((f64::from(width) - 2.0 * px) / metrics.cw).floor().max(10.0)) as usize;
     let rows = (((f64::from(height) - py - 10.0) / metrics.ch).floor().max(3.0)) as usize;
@@ -200,14 +199,14 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
             let mut p = pane_d.borrow_mut();
             let width = f64::from(a.allocated_width());
             let height = f64::from(a.allocated_height());
-            let metrics = render::measure(cr, &family, font_px);
+            let metrics = render::measure(cr, &family, font_px, config.line_height);
             p.metrics = metrics;
             let alt = p.grid.borrow().alt_screen_active();
             let compact = split || width < 760.0;
             let show_banner = p.banner_visible && !alt;
-            let px = render::pad_x(split);
+            let px = render::pad_x(split, config.padding_x);
             let fscale = render::fetch_scale(font_px);
-            let py = render::pad_y(show_banner, split, alt, config.tab_position == "vertical", compact, fscale, !config.show_status_bar);
+            let py = render::pad_y(show_banner, split, alt, config.tab_position == "vertical", compact, fscale, !config.show_status_bar || config.fetch_sysinfo_always);
             p.pad_x = px; p.pad_y = py;
             let grid = p.grid.borrow();
             let sel = if p.selection.is_empty() { None } else { Some(p.selection.normalized()) };
@@ -444,23 +443,18 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
         let pane_w = pane.clone();
         pane.borrow().area.connect_scroll_event(move |a, ev| {
             if ev.state().contains(gdk::ModifierType::CONTROL_MASK) {
-                let zoom = match ev.direction() {
-                    gdk::ScrollDirection::Up => 1, gdk::ScrollDirection::Down => -1,
-                    gdk::ScrollDirection::Smooth => { let (_, dy) = ev.delta(); if dy < 0.0 { 1 } else if dy > 0.0 { -1 } else { 0 } }
-                    _ => 0,
-                };
-                if zoom != 0 { crate::zoom_font(&app_w, zoom); }
                 return glib::Propagation::Stop;
             }
             if pane_w.borrow().grid.borrow().alt_screen_active() { return glib::Propagation::Stop; }
             let ch = pane_w.borrow().metrics.ch.max(1.0);
+            let speed = app_w.borrow().config.scroll_speed.clamp(0.2, 4.0);
             let lines = match ev.direction() {
-                gdk::ScrollDirection::Up => 3.0,
-                gdk::ScrollDirection::Down => -3.0,
+                gdk::ScrollDirection::Up => 3.0 * speed,
+                gdk::ScrollDirection::Down => -3.0 * speed,
                 gdk::ScrollDirection::Smooth => {
                     let (_, dy) = ev.delta();
                     let mut p = pane_w.borrow_mut();
-                    p.wheel_frac -= dy;
+                    p.wheel_frac -= dy * speed;
                     let n = (p.wheel_frac / ch).trunc();
                     if n.abs() >= 1.0 { p.wheel_frac -= n * ch; n * 2.0 } else { 0.0 }
                 }

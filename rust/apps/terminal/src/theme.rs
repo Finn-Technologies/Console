@@ -2,7 +2,7 @@
 
 use std::{fs, path::PathBuf};
 
-use crate::{config, vt::Color};
+use crate::{config::{self, Config}, vt::Color};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb {
@@ -375,6 +375,8 @@ fn parse_custom(path: &PathBuf) -> Option<Scheme> {
     let text = fs::read_to_string(path).ok()?;
     let mut name = String::new();
     let mut bg = None; let mut fg = None;
+    let mut panel = None; let mut line_col = None; let mut dim = None; let mut accent = None;
+    let mut palette: Vec<Rgb> = Vec::new(); let mut swatch: Vec<Rgb> = Vec::new();
     let mut normal: Vec<Rgb> = Vec::new(); let mut bright: Vec<Rgb> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -384,8 +386,14 @@ fn parse_custom(path: &PathBuf) -> Option<Scheme> {
             "name" => name = v.trim().to_owned(),
             "bg" => bg = Rgb::from_str(v),
             "fg" => fg = Rgb::from_str(v),
+            "panel" => panel = Rgb::from_str(v),
+            "line" => line_col = Rgb::from_str(v),
+            "dim" => dim = Rgb::from_str(v),
+            "accent" => accent = Rgb::from_str(v),
             "normal" => normal = v.split(',').filter_map(Rgb::from_str).collect(),
             "bright" => bright = v.split(',').filter_map(Rgb::from_str).collect(),
+            "palette" => palette = v.split(',').filter_map(Rgb::from_str).collect(),
+            "swatch" => swatch = v.split(',').filter_map(Rgb::from_str).collect(),
             _ => {}
         }
     }
@@ -394,15 +402,88 @@ fn parse_custom(path: &PathBuf) -> Option<Scheme> {
     let light = bg.luminance() > 140.0;
     let n: [Rgb; 8] = normal.try_into().ok()?;
     let b: [Rgb; 8] = bright.try_into().ok()?;
+    let pal: [Rgb; 8] = if palette.len() == 8 { palette.try_into().ok()? } else { [n[4], n[2], n[3], n[5], n[6], n[1], fg, fg.mix(bg, 0.4)] };
+    let sw: [Rgb; 4] = if swatch.len() == 4 { swatch.try_into().ok()? } else { [n[4], n[2], n[3], n[5]] };
     let mut s = Scheme {
-        name: name.clone(), bg, panel: bg.mix(fg, 0.08), line: bg.mix(fg, 0.22),
-        ink: fg, dim: fg.mix(bg, 0.35), accent: n[4], normal: n, bright: b,
-        palette: [n[4], n[2], n[3], n[5], n[6], n[1], fg, fg.mix(bg, 0.4)],
-        swatch: [n[4], n[2], n[3], n[5]], light,
+        name: name.clone(), bg, panel: panel.unwrap_or_else(|| bg.mix(fg, 0.08)),
+        line: line_col.unwrap_or_else(|| bg.mix(fg, 0.22)), ink: fg,
+        dim: dim.unwrap_or_else(|| fg.mix(bg, 0.35)), accent: accent.unwrap_or(n[4]),
+        normal: n, bright: b, palette: pal, swatch: sw, light,
         chrome: placeholder_chrome(),
     };
     s.chrome = if s.is_hacker() { dark_chrome(&s, true) } else if light { light_chrome(&s, false) } else { dark_chrome(&s, false) };
     Some(s)
+}
+
+fn parse_color_list<const N: usize>(text: &str) -> Option<[Rgb; N]> {
+    let parsed: Vec<Rgb> = text.split(',').filter_map(|s| Rgb::from_str(s.trim())).collect();
+    if parsed.len() != N { return None; }
+    parsed.try_into().ok()
+}
+
+fn relative_luminance(c: Rgb) -> f64 {
+    let lin = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn ensure_contrast(fg: Rgb, bg: Rgb, min_ratio: f64) -> Rgb {
+    if contrast_ratio(fg, bg) >= min_ratio { return fg; }
+    let target = if bg.luminance() > 140.0 { Rgb::hex(0x000000) } else { Rgb::hex(0xFFFFFF) };
+    for i in 1..=20 {
+        let candidate = fg.mix(target, i as f64 / 20.0);
+        if contrast_ratio(candidate, bg) >= min_ratio { return candidate; }
+    }
+    target
+}
+
+/// Applies inline custom theme colours from the config to every scheme.
+pub fn apply_config_overrides(schemes: &mut [Scheme], cfg: &Config) {
+    if !cfg.custom_theme { return; }
+    for s in schemes.iter_mut() {
+        if let Some(c) = Rgb::from_str(&cfg.custom_bg) { s.bg = c; s.light = c.luminance() > 140.0; }
+        if let Some(c) = Rgb::from_str(&cfg.custom_panel) { s.panel = c; }
+        if let Some(c) = Rgb::from_str(&cfg.custom_line) { s.line = c; }
+        if let Some(c) = Rgb::from_str(&cfg.custom_ink) { s.ink = c; }
+        if let Some(c) = Rgb::from_str(&cfg.custom_dim) { s.dim = c; }
+        if let Some(c) = Rgb::from_str(&cfg.custom_accent) { s.accent = c; }
+        if let Some(v) = parse_color_list::<8>(&cfg.custom_normal) { s.normal = v; }
+        if let Some(v) = parse_color_list::<8>(&cfg.custom_bright) { s.bright = v; }
+        if let Some(v) = parse_color_list::<8>(&cfg.custom_palette) { s.palette = v; }
+        if let Some(v) = parse_color_list::<4>(&cfg.custom_swatch) { s.swatch = v; }
+        s.chrome = if s.light { light_chrome(s, false) } else { dark_chrome(s, false) };
+    }
+}
+
+/// Lifts hard-to-read ANSI bright-black and dim colours on dark or light backgrounds.
+pub fn apply_contrast_guard(schemes: &mut [Scheme], enabled: bool) {
+    if !enabled { return; }
+    for s in schemes.iter_mut() {
+        let bg = s.bg;
+        let before = (s.dim, s.bright[0], s.chrome.ink, s.chrome.dim);
+        s.bright[0] = ensure_contrast(s.bright[0], bg, 4.5);
+        s.dim = ensure_contrast(s.dim, bg, 4.5);
+        for c in s.normal.iter_mut().skip(1) { *c = ensure_contrast(*c, bg, 3.0); }
+        for c in s.bright.iter_mut().skip(1) { *c = ensure_contrast(*c, bg, 3.0); }
+        if (s.dim, s.bright[0]) != (before.0, before.1) {
+            s.chrome = if s.is_hacker() { dark_chrome(s, true) } else if s.light { light_chrome(s, false) } else { dark_chrome(s, false) };
+        }
+    }
+}
+
+pub fn load_schemes_for(cfg: &Config) -> Vec<Scheme> {
+    let mut schemes = load_schemes();
+    apply_config_overrides(&mut schemes, cfg);
+    apply_contrast_guard(&mut schemes, cfg.contrast_guard);
+    schemes
 }
 
 pub fn load_schemes() -> Vec<Scheme> {
@@ -457,5 +538,31 @@ mod tests {
         let c = Rgb::from_str("#7FA8D4").unwrap();
         assert_eq!(c, Rgb::new(0x7F, 0xA8, 0xD4));
         assert_eq!(c.css(), "#7fa8d4");
+    }
+
+    #[test]
+    fn contrast_guard_lifts_prompt_and_dim_colours() {
+        let cfg = Config::default();
+        let schemes = load_schemes_for(&cfg);
+        for s in &schemes {
+            assert!(contrast_ratio(s.bright[0], s.bg) >= 4.4, "bright black too dark in {}", s.name);
+            assert!(contrast_ratio(s.dim, s.bg) >= 4.4, "dim too dark in {}", s.name);
+        }
+    }
+
+    #[test]
+    fn config_overrides_build_custom_theme() {
+        let mut cfg = Config::default();
+        cfg.custom_theme = true;
+        cfg.custom_bg = "#101820".into();
+        cfg.custom_ink = "#F0F4F8".into();
+        cfg.custom_accent = "#FF5500".into();
+        cfg.custom_normal = "#111111,#222222,#333333,#444444,#555555,#666666,#777777,#888888".into();
+        cfg.custom_bright = "#AAAAAA,#BBBBBB,#CCCCCC,#DDDDDD,#EEEEEE,#FFFFFF,#123456,#654321".into();
+        let mut schemes = load_schemes();
+        apply_config_overrides(&mut schemes, &cfg);
+        assert_eq!(schemes[0].bg, Rgb::hex(0x101820));
+        assert_eq!(schemes[0].accent, Rgb::hex(0xFF5500));
+        assert_eq!(schemes[0].normal[4], Rgb::hex(0x555555));
     }
 }

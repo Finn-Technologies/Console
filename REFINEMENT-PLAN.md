@@ -91,3 +91,12 @@ Rust terminal on top of the existing v6 base.
 - [x] Transparent split background; Fetch sysinfo when status bar hidden.
 - [x] Fully commented config template, preserved comments, live reload.
 - [x] finn-mcp terminal config tools (commit d07ebc9f).
+
+
+## 13. Follow-up review 4
+- [x] Expand config to 80+ options (layout, cursor, selection, rain/effects,
+      custom colours/themes, scroll/split/Fetch).
+- [x] Hacker rain font/speed/density/glyphs/colors and rain in other themes.
+- [x] Own themes/fonts/colours (inline customTheme, theme files, drop-in fonts).
+- [x] Contrast guard for bright-black/dim/ANSI + readable default.
+- [x] MCP schema/validation expanded and pushed to original FinnOS main.

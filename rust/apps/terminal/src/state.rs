@@ -128,6 +128,7 @@ pub struct AppState {
     pub last_bell: bool,
     pub menu_hover: Option<usize>,
     pub font_menu_open: bool,
+    pub scheme_page: usize,
     pub prev_font: String,
     pub vertical_box: Option<gtk::Box>,
     pub right_col: Option<gtk::Box>,

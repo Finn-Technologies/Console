@@ -1,6 +1,6 @@
 //! Persistent terminal preferences (`~/.config/finn/finn-terminal.conf`).
 
-use std::{collections::HashMap, ffi::CString, fs, os::raw::{c_char, c_int, c_void}, path::{Path, PathBuf}, sync::Once};
+use std::{collections::HashMap, ffi::CString, fs, os::raw::{c_char, c_int, c_void}, path::{Path, PathBuf}, sync::{Once, OnceLock}};
 use crate::theme;
 
 #[link(name = "fontconfig")]
@@ -28,14 +28,49 @@ pub fn register_bundled_fonts() {
         for (name, bytes) in BUNDLED_FONTS {
             let path = dir.join(name);
             if !path.exists() && fs::write(&path, bytes).is_err() { continue; }
-            if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
-                unsafe {
-                    let cfg = FcConfigGetCurrent();
-                    FcConfigAppFontAddFile(cfg, cpath.as_ptr());
+        }
+        // Register every font in the drop-in folder, including bundled and user-supplied files.
+        if let Ok(entries) = fs::read_dir(&dir) {
+            let mut files: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            files.sort();
+            for path in files {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if !matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc") { continue; }
+                if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
+                    unsafe {
+                        let cfg = FcConfigGetCurrent();
+                        FcConfigAppFontAddFile(cfg, cpath.as_ptr());
+                    }
                 }
             }
         }
     });
+}
+
+pub fn valid_font_family(family: &str) -> bool {
+    let t = family.trim();
+    !t.is_empty() && t.chars().count() <= 80 && !t.chars().any(char::is_control) && !t.contains('"') && !t.contains('\'')
+}
+
+fn user_font_families() -> Vec<String> {
+    let dir = config_home().join("finn/fonts");
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else { return out };
+    for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc") { continue; }
+        if let Ok(output) = std::process::Command::new("fc-scan").args(["--format", "%{family}\n"]).arg(&path).output() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                for fam in line.split(',') {
+                    let fam = fam.trim();
+                    if !fam.is_empty() && !out.iter().any(|f: &String| f.eq_ignore_ascii_case(fam)) {
+                        out.push(fam.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +110,48 @@ pub struct Config {
     pub hacker_cursor_glow: bool,
     pub search_case_sensitive: bool,
     pub broadcast: bool,
+    pub padding_x: f64,
+    pub line_height: f64,
+    pub dim_opacity: f64,
+    pub cursor_style: String,
+    pub cursor_color: String,
+    pub cursor_opacity: f64,
+    pub selection_color: String,
+    pub selection_opacity: f64,
+    pub show_scrollbar: bool,
+    pub scroll_speed: f64,
+    pub split_ratio: f64,
+    pub fetch_sysinfo_always: bool,
+    pub contrast_guard: bool,
+    pub rain_all_themes: bool,
+    pub rain_font: String,
+    pub rain_font_size: f64,
+    pub rain_speed: f64,
+    pub rain_density: i32,
+    pub rain_opacity: f64,
+    pub rain_glyphs: String,
+    pub rain_color: String,
+    pub rain_head_color: String,
+    pub effects_all_themes: bool,
+    pub scanline_spacing: f64,
+    pub scanline_opacity: f64,
+    pub vignette_strength: f64,
+    pub wanderband_speed: f64,
+    pub wanderband_opacity: f64,
+    pub glitch_interval: i32,
+    pub cursor_glow_radius: f64,
+    pub cursor_glow_opacity: f64,
+    pub custom_theme: bool,
+    pub custom_bg: String,
+    pub custom_panel: String,
+    pub custom_line: String,
+    pub custom_ink: String,
+    pub custom_dim: String,
+    pub custom_accent: String,
+    pub custom_normal: String,
+    pub custom_bright: String,
+    pub custom_palette: String,
+    pub custom_swatch: String,
 }
 
 impl Default for Config {
@@ -115,6 +192,48 @@ impl Default for Config {
             hacker_cursor_glow: true,
             search_case_sensitive: false,
             broadcast: false,
+            padding_x: 30.0,
+            line_height: 1.54,
+            dim_opacity: 0.78,
+            cursor_style: "block".into(),
+            cursor_color: String::new(),
+            cursor_opacity: 0.95,
+            selection_color: String::new(),
+            selection_opacity: 0.24,
+            show_scrollbar: true,
+            scroll_speed: 1.0,
+            split_ratio: 0.5,
+            fetch_sysinfo_always: false,
+            contrast_guard: true,
+            rain_all_themes: false,
+            rain_font: String::new(),
+            rain_font_size: 11.0,
+            rain_speed: 1.0,
+            rain_density: 7,
+            rain_opacity: 0.55,
+            rain_glyphs: "01<>[]{}#$%&*+=/\\;:_.^~abcdefghijklmnopqrstuvwxyz".into(),
+            rain_color: String::new(),
+            rain_head_color: String::new(),
+            effects_all_themes: false,
+            scanline_spacing: 8.0,
+            scanline_opacity: 0.065,
+            vignette_strength: 0.70,
+            wanderband_speed: 1.0,
+            wanderband_opacity: 0.055,
+            glitch_interval: 43,
+            cursor_glow_radius: 19.0,
+            cursor_glow_opacity: 0.34,
+            custom_theme: false,
+            custom_bg: String::new(),
+            custom_panel: String::new(),
+            custom_line: String::new(),
+            custom_ink: String::new(),
+            custom_dim: String::new(),
+            custom_accent: String::new(),
+            custom_normal: String::new(),
+            custom_bright: String::new(),
+            custom_palette: String::new(),
+            custom_swatch: String::new(),
         }
     }
 }
@@ -131,7 +250,7 @@ pub fn session_path() -> PathBuf { config_home().join("finn/terminal-session") }
 fn strip_inline_comment(value: &str) -> &str {
     let mut prev_ws = false;
     for (i, ch) in value.char_indices() {
-        if (ch == '#' || ch == ';') && (i == 0 || prev_ws) {
+        if (ch == '#' || ch == ';') && i > 0 && prev_ws {
             return value[..i].trim_end();
         }
         prev_ws = ch.is_whitespace();
@@ -203,6 +322,51 @@ impl Config {
             cfg.search_case_sensitive = pb(m.get("searchCaseSensitive"), cfg.search_case_sensitive);
             cfg.broadcast = pb(m.get("broadcast"), cfg.broadcast);
             if let Some(v) = m.get("fetchRain").and_then(|s| s.parse::<i32>().ok()) { cfg.fetch_rain = v.clamp(0, 2); }
+            let pf = |key: &str, d: f64, lo: f64, hi: f64| m.get(key).and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi)).unwrap_or(d);
+            cfg.padding_x = pf("paddingX", cfg.padding_x, 0.0, 80.0);
+            cfg.line_height = pf("lineHeight", cfg.line_height, 1.0, 2.4);
+            cfg.dim_opacity = pf("dimOpacity", cfg.dim_opacity, 0.2, 1.0);
+            if let Some(v) = m.get("cursorStyle") {
+                let lv = v.to_ascii_lowercase();
+                if matches!(lv.as_str(), "block" | "underline" | "bar" | "beam") {
+                    cfg.cursor_style = if lv == "beam" { "bar".into() } else { lv };
+                }
+            }
+            if let Some(v) = m.get("cursorColor") { cfg.cursor_color = v.trim().to_owned(); }
+            cfg.cursor_opacity = pf("cursorOpacity", cfg.cursor_opacity, 0.1, 1.0);
+            if let Some(v) = m.get("selectionColor") { cfg.selection_color = v.trim().to_owned(); }
+            cfg.selection_opacity = pf("selectionOpacity", cfg.selection_opacity, 0.05, 1.0);
+            cfg.show_scrollbar = pb(m.get("showScrollbar"), cfg.show_scrollbar);
+            cfg.scroll_speed = pf("scrollSpeed", cfg.scroll_speed, 0.2, 4.0);
+            cfg.split_ratio = pf("splitRatio", cfg.split_ratio, 0.15, 0.85);
+            cfg.fetch_sysinfo_always = pb(m.get("fetchSysinfoAlways"), cfg.fetch_sysinfo_always);
+            cfg.contrast_guard = pb(m.get("contrastGuard"), cfg.contrast_guard);
+            cfg.rain_all_themes = pb(m.get("rainAllThemes"), cfg.rain_all_themes);
+            if let Some(v) = m.get("rainFont") { cfg.rain_font = v.trim().to_owned(); }
+            cfg.rain_font_size = pf("rainFontSize", cfg.rain_font_size, 6.0, 32.0);
+            cfg.rain_speed = pf("rainSpeed", cfg.rain_speed, 0.1, 6.0);
+            cfg.rain_density = m.get("rainDensity").and_then(|s| s.parse::<i32>().ok()).map(|v| v.clamp(1, 12)).unwrap_or(cfg.rain_density);
+            cfg.rain_opacity = pf("rainOpacity", cfg.rain_opacity, 0.05, 1.0);
+            if let Some(v) = m.get("rainGlyphs") { cfg.rain_glyphs = v.clone(); }
+            if let Some(v) = m.get("rainColor") { cfg.rain_color = v.trim().to_owned(); }
+            if let Some(v) = m.get("rainHeadColor") { cfg.rain_head_color = v.trim().to_owned(); }
+            cfg.effects_all_themes = pb(m.get("effectsAllThemes"), cfg.effects_all_themes);
+            cfg.scanline_spacing = pf("scanlineSpacing", cfg.scanline_spacing, 2.0, 24.0);
+            cfg.scanline_opacity = pf("scanlineOpacity", cfg.scanline_opacity, 0.0, 0.4);
+            cfg.vignette_strength = pf("vignetteStrength", cfg.vignette_strength, 0.0, 1.0);
+            cfg.wanderband_speed = pf("wanderbandSpeed", cfg.wanderband_speed, 0.1, 4.0);
+            cfg.wanderband_opacity = pf("wanderbandOpacity", cfg.wanderband_opacity, 0.0, 0.35);
+            cfg.glitch_interval = m.get("glitchInterval").and_then(|s| s.parse::<i32>().ok()).map(|v| v.clamp(5, 200)).unwrap_or(cfg.glitch_interval);
+            cfg.cursor_glow_radius = pf("cursorGlowRadius", cfg.cursor_glow_radius, 4.0, 60.0);
+            cfg.cursor_glow_opacity = pf("cursorGlowOpacity", cfg.cursor_glow_opacity, 0.0, 1.0);
+            cfg.custom_theme = pb(m.get("customTheme"), cfg.custom_theme);
+            for (key, field) in [
+                ("customBg", &mut cfg.custom_bg), ("customPanel", &mut cfg.custom_panel),
+                ("customLine", &mut cfg.custom_line), ("customInk", &mut cfg.custom_ink),
+                ("customDim", &mut cfg.custom_dim), ("customAccent", &mut cfg.custom_accent),
+                ("customNormal", &mut cfg.custom_normal), ("customBright", &mut cfg.custom_bright),
+                ("customPalette", &mut cfg.custom_palette), ("customSwatch", &mut cfg.custom_swatch),
+            ] { if let Some(v) = m.get(key) { *field = v.trim().to_owned(); } }
         }
         if let Ok(text) = fs::read_to_string(fetch_conf_path()) {
             let m = parse_ini(&text);
@@ -281,6 +445,48 @@ impl Config {
             ("hackerWanderband", b(self.hacker_wanderband)),
             ("hackerGlitch", b(self.hacker_glitch)),
             ("hackerCursorGlow", b(self.hacker_cursor_glow)),
+            ("paddingX", format!("{:.0}", self.padding_x)),
+            ("lineHeight", format!("{:.2}", self.line_height)),
+            ("dimOpacity", format!("{:.2}", self.dim_opacity)),
+            ("cursorStyle", self.cursor_style.clone()),
+            ("cursorColor", self.cursor_color.clone()),
+            ("cursorOpacity", format!("{:.2}", self.cursor_opacity)),
+            ("selectionColor", self.selection_color.clone()),
+            ("selectionOpacity", format!("{:.2}", self.selection_opacity)),
+            ("showScrollbar", b(self.show_scrollbar)),
+            ("scrollSpeed", format!("{:.2}", self.scroll_speed)),
+            ("splitRatio", format!("{:.2}", self.split_ratio)),
+            ("fetchSysinfoAlways", b(self.fetch_sysinfo_always)),
+            ("contrastGuard", b(self.contrast_guard)),
+            ("rainAllThemes", b(self.rain_all_themes)),
+            ("rainFont", self.rain_font.clone()),
+            ("rainFontSize", format!("{:.1}", self.rain_font_size)),
+            ("rainSpeed", format!("{:.2}", self.rain_speed)),
+            ("rainDensity", self.rain_density.to_string()),
+            ("rainOpacity", format!("{:.2}", self.rain_opacity)),
+            ("rainGlyphs", self.rain_glyphs.clone()),
+            ("rainColor", self.rain_color.clone()),
+            ("rainHeadColor", self.rain_head_color.clone()),
+            ("effectsAllThemes", b(self.effects_all_themes)),
+            ("scanlineSpacing", format!("{:.1}", self.scanline_spacing)),
+            ("scanlineOpacity", format!("{:.3}", self.scanline_opacity)),
+            ("vignetteStrength", format!("{:.2}", self.vignette_strength)),
+            ("wanderbandSpeed", format!("{:.2}", self.wanderband_speed)),
+            ("wanderbandOpacity", format!("{:.3}", self.wanderband_opacity)),
+            ("glitchInterval", self.glitch_interval.to_string()),
+            ("cursorGlowRadius", format!("{:.1}", self.cursor_glow_radius)),
+            ("cursorGlowOpacity", format!("{:.2}", self.cursor_glow_opacity)),
+            ("customTheme", b(self.custom_theme)),
+            ("customBg", self.custom_bg.clone()),
+            ("customPanel", self.custom_panel.clone()),
+            ("customLine", self.custom_line.clone()),
+            ("customInk", self.custom_ink.clone()),
+            ("customDim", self.custom_dim.clone()),
+            ("customAccent", self.custom_accent.clone()),
+            ("customNormal", self.custom_normal.clone()),
+            ("customBright", self.custom_bright.clone()),
+            ("customPalette", self.custom_palette.clone()),
+            ("customSwatch", self.custom_swatch.clone()),
         ]
     }
 
@@ -307,6 +513,8 @@ impl Config {
         o.push_str(&format!("colorScheme={}\n", self.color_scheme));
         o.push_str("# Monospace font family. Bundled: JetBrains Mono, Share Tech Mono, Hack.\n");
         o.push_str("# Installed system fonts such as DejaVu Sans Mono / Adwaita Mono also work.\n");
+        o.push_str("# To use your own font, drop .ttf/.otf files into ~/.config/finn/fonts/ and set\n");
+        o.push_str("# fontFamily to the family name (listed automatically in the picker).\n");
         o.push_str(&format!("fontFamily={}\n", self.font_family));
         o.push_str("# Terminal font size in pixels (10-28). The Fetch card scales with it.\n");
         o.push_str(&format!("fontSize={}\n\n", self.font_size));
@@ -376,7 +584,77 @@ impl Config {
         o.push_str(&format!("hackerVignette={}\n", b(self.hacker_vignette)));
         o.push_str(&format!("hackerWanderband={}\n", b(self.hacker_wanderband)));
         o.push_str(&format!("hackerGlitch={}\n", b(self.hacker_glitch)));
-        o.push_str(&format!("hackerCursorGlow={}\n", b(self.hacker_cursor_glow)));
+        o.push_str(&format!("hackerCursorGlow={}\n\n", b(self.hacker_cursor_glow)));
+
+        o.push_str("[Typography and layout]\n");
+        o.push_str("# Horizontal content padding in pixels (0-80). Split panes use 80% of this.\n");
+        o.push_str(&format!("paddingX={:.0}\n", self.padding_x));
+        o.push_str("# Line height multiplier (1.0-2.4): 1.54 is the default spacing.\n");
+        o.push_str(&format!("lineHeight={:.2}\n", self.line_height));
+        o.push_str("# Alpha of SGR dim text (0.2-1.0). Higher = more readable.\n");
+        o.push_str(&format!("dimOpacity={:.2}\n", self.dim_opacity));
+        o.push_str("# Cursor shape: block, underline or bar; colour is #rrggbb or empty for accent.\n");
+        o.push_str(&format!("cursorStyle={}\n", self.cursor_style));
+        o.push_str(&format!("cursorColor={}\n", self.cursor_color));
+        o.push_str(&format!("cursorOpacity={:.2}\n", self.cursor_opacity));
+        o.push_str("# Selection colour (#rrggbb or empty for accent) and opacity 0.05-1.0.\n");
+        o.push_str(&format!("selectionColor={}\n", self.selection_color));
+        o.push_str(&format!("selectionOpacity={:.2}\n", self.selection_opacity));
+        o.push_str("# Show the slim scrollbar; wheel scroll speed 0.2-4.0; split divider position 0.15-0.85.\n");
+        o.push_str(&format!("showScrollbar={}\n", b(self.show_scrollbar)));
+        o.push_str(&format!("scrollSpeed={:.2}\n", self.scroll_speed));
+        o.push_str(&format!("splitRatio={:.2}\n\n", self.split_ratio));
+
+        o.push_str("[Contrast and Fetch]\n");
+        o.push_str("# Keep dim text readable when the status bar is hidden (show extra Fetch stats).\n");
+        o.push_str(&format!("fetchSysinfoAlways={}\n", b(self.fetch_sysinfo_always)));
+        o.push_str("# Automatically lift dark ANSI bright-black/dim colours to readable contrast.\n");
+        o.push_str(&format!("contrastGuard={}\n\n", b(self.contrast_guard)));
+
+        o.push_str("[Rain — any theme]\n");
+        o.push_str("# rainAllThemes=true shows rain outside Hacker too. hackerRain controls Hacker.\n");
+        o.push_str("# rainFont is a font family or empty for the terminal font. rainGlyphs is the\n");
+        o.push_str("# falling character set; rainColor/rainHeadColor are #rrggbb or empty.\n");
+        o.push_str("# rainSpeed 0.1-6.0, rainDensity 1-12 columns per side, rainOpacity 0.05-1.0.\n");
+        o.push_str(&format!("rainAllThemes={}\n", b(self.rain_all_themes)));
+        o.push_str(&format!("rainFont={}\n", self.rain_font));
+        o.push_str(&format!("rainFontSize={:.1}\n", self.rain_font_size));
+        o.push_str(&format!("rainSpeed={:.2}\n", self.rain_speed));
+        o.push_str(&format!("rainDensity={}\n", self.rain_density));
+        o.push_str(&format!("rainOpacity={:.2}\n", self.rain_opacity));
+        o.push_str(&format!("rainGlyphs={}\n", self.rain_glyphs));
+        o.push_str(&format!("rainColor={}\n", self.rain_color));
+        o.push_str(&format!("rainHeadColor={}\n\n", self.rain_head_color));
+
+        o.push_str("[Effects — Hacker or all themes]\n");
+        o.push_str("# effectsAllThemes=true applies scanlines, vignette, wanderband, glitch and\n");
+        o.push_str("# cursor glow to every colour scheme (still switch each one individually).\n");
+        o.push_str(&format!("effectsAllThemes={}\n", b(self.effects_all_themes)));
+        o.push_str(&format!("scanlineSpacing={:.1}\n", self.scanline_spacing));
+        o.push_str(&format!("scanlineOpacity={:.3}\n", self.scanline_opacity));
+        o.push_str(&format!("vignetteStrength={:.2}\n", self.vignette_strength));
+        o.push_str(&format!("wanderbandSpeed={:.2}\n", self.wanderband_speed));
+        o.push_str(&format!("wanderbandOpacity={:.3}\n", self.wanderband_opacity));
+        o.push_str(&format!("glitchInterval={}\n", self.glitch_interval));
+        o.push_str(&format!("cursorGlowRadius={:.1}\n", self.cursor_glow_radius));
+        o.push_str(&format!("cursorGlowOpacity={:.2}\n\n", self.cursor_glow_opacity));
+
+        o.push_str("[Custom colours — build your own theme in this file]\n");
+        o.push_str("# customTheme=true overrides the active scheme with the colours below.\n");
+        o.push_str("# Every colour is #rrggbb; leave empty to keep the scheme colour.\n");
+        o.push_str("# customNormal/customBright are 8 comma-separated ANSI colours (0-7 / 8-15).\n");
+        o.push_str("# customPalette = 8 accent/palette colours, customSwatch = 4 scheme-grid dots.\n");
+        o.push_str(&format!("customTheme={}\n", b(self.custom_theme)));
+        o.push_str(&format!("customBg={}\n", self.custom_bg));
+        o.push_str(&format!("customPanel={}\n", self.custom_panel));
+        o.push_str(&format!("customLine={}\n", self.custom_line));
+        o.push_str(&format!("customInk={}\n", self.custom_ink));
+        o.push_str(&format!("customDim={}\n", self.custom_dim));
+        o.push_str(&format!("customAccent={}\n", self.custom_accent));
+        o.push_str(&format!("customNormal={}\n", self.custom_normal));
+        o.push_str(&format!("customBright={}\n", self.custom_bright));
+        o.push_str(&format!("customPalette={}\n", self.custom_palette));
+        o.push_str(&format!("customSwatch={}\n", self.custom_swatch));
         o
     }
 
@@ -442,27 +720,43 @@ fn system_mono_fonts() -> Vec<String> {
     found
 }
 
-/// Curated list of installed monospace families with known open licenses.
-/// Bundled families ship with the terminal; system families are included only when installed.
+/// Curated list of installed monospace families with known open licenses,
+/// plus user-supplied fonts dropped into `~/.config/finn/fonts/`.
 pub fn font_options() -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = vec![
-        ("JetBrains Mono".into(), "OFL 1.1".into()),
-        ("Share Tech Mono".into(), "OFL 1.1".into()),
-        ("Hack".into(), "MIT".into()),
-    ];
-    let sys = system_mono_fonts();
-    for (name, license) in [
-        ("DejaVu Sans Mono", "Bitstream Vera"),
-        ("Adwaita Mono", "OFL 1.1"),
-        ("Noto Sans Mono", "OFL 1.1"),
-        ("Liberation Mono", "OFL 1.1"),
-        ("Fira Code", "OFL 1.1"),
-        ("IBM Plex Mono", "OFL 1.1"),
-        ("Cascadia Mono", "OFL 1.1"),
-    ] {
-        if sys.iter().any(|f| f.eq_ignore_ascii_case(name)) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
-            out.push((name.into(), license.into()));
+    static CACHE: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut out: Vec<(String, String)> = vec![
+            ("JetBrains Mono".into(), "OFL 1.1".into()),
+            ("Share Tech Mono".into(), "OFL 1.1".into()),
+            ("Hack".into(), "MIT".into()),
+        ];
+        let sys = system_mono_fonts();
+        for (name, license) in [
+            ("DejaVu Sans Mono", "Bitstream Vera"),
+            ("Adwaita Mono", "OFL 1.1"),
+            ("Noto Sans Mono", "OFL 1.1"),
+            ("Liberation Mono", "OFL 1.1"),
+            ("Fira Code", "OFL 1.1"),
+            ("IBM Plex Mono", "OFL 1.1"),
+            ("Cascadia Mono", "OFL 1.1"),
+        ] {
+            if sys.iter().any(|f| f.eq_ignore_ascii_case(name)) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                out.push((name.into(), license.into()));
+            }
         }
+        for name in user_font_families() {
+            if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                out.push((name, "User".into()));
+            }
+        }
+        out
+    }).clone()
+}
+
+pub fn font_options_with(current: &str) -> Vec<(String, String)> {
+    let mut out = font_options();
+    if !current.trim().is_empty() && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(current)) {
+        out.push((current.to_owned(), "Custom".into()));
     }
     out
 }
@@ -531,6 +825,10 @@ mod tests {
         assert!(text.contains("transparency=42"));
         assert!(text.contains("fontFamily=Hack"));
         assert!(text.contains("fetchRain=1"));
+        assert!(text.contains("rainSpeed="));
+        assert!(text.contains("customTheme="));
+        assert!(text.contains("lineHeight="));
+        assert!(text.contains("effectsAllThemes="));
         let m = parse_ini(&text);
         assert_eq!(m.get("fontFamily").map(String::as_str), Some("Hack"));
         assert_eq!(m.get("fontSize").map(String::as_str), Some("16"));
@@ -549,5 +847,13 @@ mod tests {
         assert!(out.contains("unknownKey=hello"));
         assert!(out.contains("fontSize=18"));
         assert!(out.contains("fontFamily=Hack"));
+    }
+
+    #[test]
+    fn inline_comments_do_not_eat_hex_colours() {
+        let m = parse_ini("customBg=#101820 # dark blue\nrainColor=#ff5500\nfontFamily=JetBrains Mono # comment\n");
+        assert_eq!(m.get("customBg").map(String::as_str), Some("#101820"));
+        assert_eq!(m.get("rainColor").map(String::as_str), Some("#ff5500"));
+        assert_eq!(m.get("fontFamily").map(String::as_str), Some("JetBrains Mono"));
     }
 }

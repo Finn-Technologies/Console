@@ -16,17 +16,20 @@ pub struct Metrics { pub cw: f64, pub ch: f64, pub ascent: f64 }
 #[derive(Clone, Debug)]
 pub struct SearchMatch { pub vrow: usize, pub col: usize, pub len: usize }
 
-pub fn measure(cr: &cairo::Context, font_family: &str, font_px: f64) -> Metrics {
+pub fn measure(cr: &cairo::Context, font_family: &str, font_px: f64, line_height: f64) -> Metrics {
     cr.select_font_face(font_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(font_px);
     let (height, ascent) = match cr.font_extents() { Ok(fe) => (fe.height(), fe.ascent()), Err(_) => (font_px * 1.4, font_px) };
     let cw = match cr.text_extents("M") { Ok(te) => te.x_advance().max(5.0), Err(_) => font_px * 0.6 };
-    let ch = (font_px * 1.54).round().max(14.0);
+    let ch = (font_px * line_height.clamp(1.0, 2.4)).round().max(14.0);
     let _ = height;
     Metrics { cw, ch, ascent }
 }
 
-pub fn pad_x(split: bool) -> f64 { if split { 24.0 } else { 30.0 } }
+pub fn pad_x(split: bool, padding_x: f64) -> f64 {
+    let base = padding_x.clamp(0.0, 80.0);
+    if split { (base * 0.8).max(4.0) } else { base }
+}
 pub fn fetch_scale(font_px: f64) -> f64 { (font_px / 13.0).clamp(0.75, 1.75) }
 pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool, compact: bool, scale: f64, show_sysinfo: bool) -> f64 {
     if alt { if split { 10.0 } else { 14.0 } }
@@ -579,50 +582,59 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     }
 
     let hacker = scheme.is_hacker();
-    if hacker {
+    let effects = hacker || st.config.effects_all_themes;
+    if effects {
         if st.config.hacker_scanlines {
-            set_rgb(cr, scheme.accent, 0.065);
+            set_rgb(cr, scheme.accent, st.config.scanline_opacity.clamp(0.0, 0.4));
+            let spacing = st.config.scanline_spacing.clamp(2.0, 24.0).max(2.0);
             let mut y = 1.0;
-            while y < height { cr.rectangle(0.0, y, width, 1.0); y += 8.0; }
+            while y < height { cr.rectangle(0.0, y, width, 1.0); y += spacing; }
             let _ = cr.fill(); cr.new_path();
         }
         if st.config.hacker_wanderband {
             let band_h = 80.0;
-            let y = ((st.rain_tick as f64 * 1.8) % (height + band_h * 2.0)) - band_h;
+            let speed = st.config.wanderband_speed.clamp(0.1, 4.0);
+            let y = ((st.rain_tick as f64 * speed * 1.8) % (height + band_h * 2.0)) - band_h;
             let grad = cairo::LinearGradient::new(0.0, y, 0.0, y + band_h);
             let (r, g, b) = scheme.accent.f();
+            let wa = st.config.wanderband_opacity.clamp(0.0, 0.35);
             grad.add_color_stop_rgba(0.0, r, g, b, 0.0);
-            grad.add_color_stop_rgba(0.5, r, g, b, 0.055);
+            grad.add_color_stop_rgba(0.5, r, g, b, wa);
             grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
             let _ = cr.set_source(&grad);
             cr.rectangle(0.0, y, width, band_h);
             let _ = cr.fill(); cr.new_path();
         }
-        if st.config.hacker_rain {
-            draw_side_rain(cr, width, height, st);
-        }
-        if st.config.hacker_glitch && st.rain_tick % 43 < 2 {
-            for i in 0..4 {
-                let gy = 60.0 + ((hash3(i, st.rain_tick as i64 / 43, 7) % (height as i64 - 80)).max(0)) as f64;
-                let gh = 2.0 + (hash3(i, 2, 0) % 5) as f64;
-                let c = if i % 2 == 0 { scheme.accent } else { scheme.normal[1] };
-                set_rgb(cr, c, 0.07);
-                cr.rectangle(0.0, gy, width, gh);
-                let _ = cr.fill(); cr.new_path();
+        if st.config.hacker_glitch {
+            let interval = st.config.glitch_interval.clamp(5, 200) as u64;
+            if st.rain_tick % interval < 2 {
+                for i in 0..4 {
+                    let gy = 60.0 + ((hash3(i, st.rain_tick as i64 / interval as i64, 7) % (height as i64 - 80)).max(0)) as f64;
+                    let gh = 2.0 + (hash3(i, 2, 0) % 5) as f64;
+                    let c = if i % 2 == 0 { scheme.accent } else { scheme.normal[1] };
+                    set_rgb(cr, c, st.config.scanline_opacity.clamp(0.0, 0.4).max(0.04));
+                    cr.rectangle(0.0, gy, width, gh);
+                    let _ = cr.fill(); cr.new_path();
+                }
             }
         }
     }
+    let rain_enabled = (hacker && st.config.hacker_rain) || st.config.rain_all_themes;
+    if rain_enabled {
+        draw_side_rain(cr, width, height, st);
+    }
 
     let alt = grid.alt_screen_active();
-    let px = pad_x(st.split);
+    let px = pad_x(st.split, st.config.padding_x);
     let compact_banner = st.split || width < 760.0;
     let fscale = fetch_scale(st.font_px);
-    let show_sysinfo = !st.config.show_status_bar;
+    let show_sysinfo = !st.config.show_status_bar || st.config.fetch_sysinfo_always;
     let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical", compact_banner, fscale, show_sysinfo);
 
     if st.show_banner && !alt {
         if let Some(info) = st.banner {
-            draw_fetch_banner(cr, px, if compact_banner { 14.0 } else { 18.0 }, width - 2.0 * px, scheme, info, st.font_family, compact_banner, fscale, st.config.fetch_rain, st.rain_tick, show_sysinfo);
+            let rain_level = if hacker || st.config.rain_all_themes { st.config.fetch_rain } else { 0 };
+            draw_fetch_banner(cr, px, if compact_banner { 14.0 } else { 18.0 }, width - 2.0 * px, scheme, info, st.font_family, compact_banner, fscale, rain_level, st.rain_tick, show_sysinfo, st.config);
         }
     }
 
@@ -639,7 +651,8 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
                 let sc0 = if abs == r0 { c0.min(w.saturating_sub(1)) } else { 0 };
                 let sc1 = if abs == r1 { c1.min(w.saturating_sub(1)) } else { w.saturating_sub(1) };
                 if sc1 >= sc0 {
-                    fill_round(cr, px + sc0 as f64 * m.cw, row_top, (sc1 - sc0 + 1) as f64 * m.cw, m.ch, 3.0, scheme.accent, 0.24);
+                    let sel_col = Rgb::from_str(&st.config.selection_color).unwrap_or(scheme.accent);
+                    fill_round(cr, px + sc0 as f64 * m.cw, row_top, (sc1 - sc0 + 1) as f64 * m.cw, m.ch, 3.0, sel_col, st.config.selection_opacity.clamp(0.05, 1.0));
                 }
             }
         }
@@ -675,7 +688,7 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
             let mut fg = scheme.resolve(cell.style.fg, true);
             let mut bg = scheme.resolve(cell.style.bg, false);
             if cell.style.inverse { std::mem::swap(&mut fg, &mut bg); }
-            let fg_alpha = if cell.style.dim { 0.62 } else { 1.0 };
+            let fg_alpha = if cell.style.dim { st.config.dim_opacity.clamp(0.2, 1.0) } else { 1.0 };
             if cell.style.bg != Color::DefaultBg || cell.style.inverse {
                 set_rgb(cr, bg, 0.94);
                 cr.rectangle(px + c as f64 * m.cw, row_top, (end - c) as f64 * m.cw + 0.4, m.ch + 0.4);
@@ -701,25 +714,44 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     if grid.scroll_offset == 0 && grid.cursor_visible {
         let cx = px + grid.cursor_x as f64 * m.cw;
         let cy = py + grid.cursor_y as f64 * m.ch + 2.0;
-        if hacker && st.config.hacker_cursor_glow {
-            let glow = cairo::RadialGradient::new(cx + m.cw * 0.5, cy + 8.0, 2.0, cx + m.cw * 0.5, cy + 8.0, 19.0);
+        let radius = st.config.cursor_glow_radius.clamp(4.0, 60.0);
+        let glow_a = st.config.cursor_glow_opacity.clamp(0.0, 1.0);
+        if effects && st.config.hacker_cursor_glow && glow_a > 0.001 {
+            let glow = cairo::RadialGradient::new(cx + m.cw * 0.5, cy + 8.0, 2.0, cx + m.cw * 0.5, cy + 8.0, radius);
             let (r, g, b) = scheme.accent.f();
-            glow.add_color_stop_rgba(0.0, r, g, b, 0.34);
+            glow.add_color_stop_rgba(0.0, r, g, b, glow_a);
             glow.add_color_stop_rgba(1.0, r, g, b, 0.0);
             let _ = cr.set_source(&glow);
-            cr.rectangle(cx - 18.0, cy - 8.0, 36.0 + m.cw, 32.0);
+            cr.rectangle(cx - radius, cy + 8.0 - radius, radius * 2.0 + m.cw, radius * 2.0);
             let _ = cr.fill(); cr.new_path();
         }
-        let cursor_color = if hacker { scheme.bright[2] } else { scheme.accent };
-        if st.focused {
-            let a = if st.cursor_on || !st.config.cursor_blink { 0.95 } else { 0.28 };
-            fill_round(cr, cx, cy, m.cw.max(7.0), 16.0, 1.5, cursor_color, a);
-        } else {
-            stroke_round(cr, cx + 0.5, cy + 0.5, (m.cw - 1.0).max(6.0), 15.0, 1.5, cursor_color, 0.65, 1.0);
+        let cursor_color = Rgb::from_str(&st.config.cursor_color).unwrap_or(if hacker { scheme.bright[2] } else { scheme.accent });
+        let cop = st.config.cursor_opacity.clamp(0.1, 1.0);
+        let a = if st.focused {
+            if st.cursor_on || !st.config.cursor_blink { cop } else { cop * 0.30 }
+        } else { cop * 0.68 };
+        match st.config.cursor_style.as_str() {
+            "underline" => {
+                if st.focused {
+                    fill_round(cr, cx, cy + 13.5, m.cw.max(7.0), 2.6, 1.3, cursor_color, a);
+                } else {
+                    stroke_round(cr, cx + 0.5, cy + 13.5, (m.cw - 1.0).max(6.0), 2.0, 1.0, cursor_color, a, 1.0);
+                }
+            }
+            "bar" => {
+                fill_round(cr, cx, cy, 2.8, 16.0, 1.4, cursor_color, a);
+            }
+            _ => {
+                if st.focused {
+                    fill_round(cr, cx, cy, m.cw.max(7.0), 16.0, 1.5, cursor_color, a);
+                } else {
+                    stroke_round(cr, cx + 0.5, cy + 0.5, (m.cw - 1.0).max(6.0), 15.0, 1.5, cursor_color, a, 1.0);
+                }
+            }
         }
     }
 
-    if sb_len > 0 && !alt {
+    if st.config.show_scrollbar && sb_len > 0 && !alt {
         let track_h = height - 2.0 * py;
         let total = (sb_len + grid.rows) as f64;
         let thumb_h = (track_h * grid.rows as f64 / total).max(24.0);
@@ -729,11 +761,12 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
         fill_round(cr, width - 6.0, y, 3.0, thumb_h, 1.5, scheme.ink, if grid.scroll_offset > 0 { 0.38 } else { 0.14 });
     }
 
-    if hacker && st.config.hacker_vignette {
+    if effects && st.config.hacker_vignette {
+        let strength = st.config.vignette_strength.clamp(0.0, 1.0);
         let grad = cairo::RadialGradient::new(width * 0.5, height * 0.52, height * 0.22, width * 0.5, height * 0.52, width * 0.68);
         grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
         grad.add_color_stop_rgba(0.58, 0.0, 0.0, 0.0, 0.0);
-        grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.70);
+        grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, strength);
         let _ = cr.set_source(&grad);
         cr.rectangle(0.0, 0.0, width, height);
         let _ = cr.fill(); cr.new_path();
@@ -795,7 +828,7 @@ fn draw_suggestions(cr: &cairo::Context, st: &RenderState, width: f64, height: f
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, compact: bool, scale: f64, rain_level: i32, rain_tick: u64, show_sysinfo: bool) -> f64 {
+pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, compact: bool, scale: f64, rain_level: i32, rain_tick: u64, show_sysinfo: bool, config: &Config) -> f64 {
     let scale = scale.clamp(0.75, 1.75);
     cr.save().ok();
     cr.translate(x, y);
@@ -818,21 +851,27 @@ pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, sc
     fill_round(cr, x, y, card_w, card_h, 16.0, card_fill, 0.86);
     stroke_round(cr, x + 0.5, y + 0.5, card_w - 1.0, card_h - 1.0, 16.0, scheme.line.mix(Rgb::new(255, 255, 255), 0.18), 0.72, 1.0);
     // Fetch rain drawn inside the card, behind the text, animated by `rain_tick`.
-    if rain_level > 0 && scheme.is_hacker() {
+    if rain_level > 0 {
         cr.save().ok();
         rounded_rect_path(cr, x, y, card_w, card_h, 16.0);
         cr.clip();
-        let glyphs = ['0','1','<','>','/','\\','#','$','%','+','*','=',';',':','_','^','~'];
+        let default_glyphs: Vec<char> = "01<>[]{}#$%&*+=/\\;:_.^~abcdefghijklmnopqrstuvwxyz".chars().collect();
+        let configured: Vec<char> = config.rain_glyphs.chars().collect();
+        let glyphs = if configured.is_empty() { &default_glyphs } else { &configured };
         let gn = glyphs.len() as i64;
-        let tick = rain_tick as i64;
-        let fs = if compact { 10.0 } else { 11.0 };
-        cr.select_font_face(mono, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        let tick = (rain_tick as f64 * config.rain_speed.clamp(0.1, 6.0)) as i64;
+        let fs = config.rain_font_size.clamp(6.0, 32.0);
+        let rain_family = if config.rain_font.trim().is_empty() { mono } else { config.rain_font.trim() };
+        cr.select_font_face(rain_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
         cr.set_font_size(fs);
-        let col_w = if compact { 10.5 } else { 12.0 };
-        let row_h = if compact { 13.5 } else { 15.0 };
+        let col_w = (fs * 0.92).max(6.0);
+        let row_h = (fs * 1.25).max(7.0);
         let cols = (card_w / col_w).floor() as i64;
         let rows = (card_h / row_h).ceil() as i64;
         let len = if rain_level >= 2 { 10 } else { 7 };
+        let trail_col = Rgb::from_str(&config.rain_color).unwrap_or(scheme.accent);
+        let head_col = Rgb::from_str(&config.rain_head_color).unwrap_or(scheme.bright[2]);
+        let base_op = config.rain_opacity.clamp(0.05, 1.0) * if rain_level >= 2 { 0.72 } else { 0.48 };
         for col in 0..cols {
             let speed = 1 + hash3(col, 11, 0) % 2;
             let head = ((hash3(col, 5, 0) + tick * speed / 2) % (rows + 6)) - 3;
@@ -841,9 +880,8 @@ pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, sc
                 if r < 0 || r >= rows { continue; }
                 if rain_level == 1 && (col + i + r) % 2 == 0 { continue; }
                 let gi = hash3(col * 131 + r, tick / 4, 17).rem_euclid(gn) as usize;
-                let boost = if rain_level >= 2 { 1.25 } else { 0.8 };
-                let alpha = (if i == 0 { 0.34 } else { (0.19 - i as f64 * 0.022).max(0.03) }) * boost;
-                set_rgb(cr, if i == 0 { scheme.bright[2] } else { scheme.accent }, alpha);
+                let alpha = if i == 0 { base_op } else { (base_op * (1.0 - i as f64 / (len as f64 + 1.0)) * 0.72).max(0.02) };
+                set_rgb(cr, if i == 0 { head_col } else { trail_col }, alpha);
                 cr.move_to(x + col as f64 * col_w + 2.0, y + r as f64 * row_h + fs);
                 let mut b = [0u8; 4];
                 let _ = cr.show_text(glyphs[gi].encode_utf8(&mut b));
@@ -1043,25 +1081,37 @@ fn hash3(a: i64, b: i64, c: i64) -> i64 {
 
 fn draw_side_rain(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     let scheme = st.scheme;
-    let glyphs: Vec<char> = "01<>[]{}#$%&*+=/\\;:_.^~abcdefghijklmnopqrstuvwxyz".chars().collect();
+    let cfg = st.config;
+    let default_glyphs: Vec<char> = "01<>[]{}#$%&*+=/\\;:_.^~abcdefghijklmnopqrstuvwxyz".chars().collect();
+    let configured: Vec<char> = cfg.rain_glyphs.chars().collect();
+    let glyphs = if configured.is_empty() { &default_glyphs } else { &configured };
     let gn = glyphs.len() as i64;
-    let tick = st.rain_tick as i64;
-    let rows = ((height - 60.0) / 19.0) as i64;
-    cr.select_font_face(st.font_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-    cr.set_font_size(11.0);
+    let tick = (st.rain_tick as f64 * cfg.rain_speed.clamp(0.1, 6.0)) as i64;
+    let fs = cfg.rain_font_size.clamp(6.0, 32.0);
+    let row_h = (fs * 1.72).max(10.0);
+    let rows = ((height - 60.0) / row_h) as i64;
+    let rain_family = if cfg.rain_font.trim().is_empty() { st.font_family } else { cfg.rain_font.trim() };
+    cr.select_font_face(rain_family, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(fs);
+    let trail_col = Rgb::from_str(&cfg.rain_color).unwrap_or(scheme.accent);
+    let head_col = Rgb::from_str(&cfg.rain_head_color).unwrap_or(scheme.bright[2]);
+    let base_op = cfg.rain_opacity.clamp(0.05, 1.0);
+    let density = cfg.rain_density.clamp(1, 12) as i64;
+    let area_w = (width * 0.30).clamp(80.0, 260.0);
+    let step = (area_w / density as f64).max(8.0);
     for side in 0..2 {
-        for col in 0..7usize {
-            let x = if side == 0 { 16.0 + col as f64 * 28.0 } else { width - 212.0 + col as f64 * 28.0 };
-            let speed = 1 + (hash3(col as i64 + side as i64 * 11, 5, 0) % 2);
-            let head = ((hash3(col as i64 + side as i64 * 17, 3, 0) + tick * speed) % (rows + 9)) - 4;
+        for col in 0..density {
+            let x = if side == 0 { 16.0 + col as f64 * step } else { width - 16.0 - area_w + col as f64 * step };
+            let speed = 1 + (hash3(col + side * 11, 5, 0) % 2);
+            let head = ((hash3(col + side * 17, 3, 0) + tick * speed) % (rows + 9)) - 4;
             for i in 0..9 {
                 let r = head - i;
                 if r < 0 || r >= rows { continue; }
-                if hash3(col as i64 + side as i64 * 23, r, 29) % 3 == 0 { continue; }
-                let gi = (hash3(col as i64 * 131 + r, tick / 4, 17) % gn) as usize;
-                let alpha = if i == 0 { 0.46 } else { (0.28 - i as f64 * 0.028).max(0.05) };
-                set_rgb(cr, if i == 0 { scheme.bright[2] } else { scheme.accent }, alpha);
-                cr.move_to(x, 52.0 + r as f64 * 19.0);
+                if hash3(col + side * 23, r, 29) % 3 == 0 { continue; }
+                let gi = (hash3(col * 131 + r + side * 97, tick / 4, 17).rem_euclid(gn)) as usize;
+                let alpha = if i == 0 { base_op } else { (base_op * (1.0 - i as f64 / 11.0) * 0.62).max(0.025) };
+                set_rgb(cr, if i == 0 { head_col } else { trail_col }, alpha);
+                cr.move_to(x, 52.0 + r as f64 * row_h);
                 let mut b = [0u8; 4];
                 let _ = cr.show_text(glyphs[gi].encode_utf8(&mut b));
             }
