@@ -68,3 +68,15 @@ Rust terminal on top of the existing v6 base.
 - [x] Compact Settings to 920×560, remove option descriptions/subtitles and
       non-functional controls.
 - [x] Anti-slop copy pass over settings, menus, toasts, alerts and fetch.
+
+
+## 11. Follow-up review 2
+- [x] Remove font-size stepper from vertical sidebar; expose font size in
+      overflow menu and Appearance panel.
+- [x] Fix Settings close/focus freeze and stuck More actions tooltip.
+- [x] Scale Fetch banner with font size; animate Fetch rain and apply it live.
+- [x] Expand Hacker Appearance panel with window/background controls.
+- [x] Replace font cycling with a licensed font menu/picker; add hacker font.
+- [x] FinnOS theme dark by default; Settings adapts to system light/dark.
+- [x] Rebuild Settings to match the system Settings app (800×500).
+- [x] Fix Copy/Select clipping; open config file from Settings in nano.

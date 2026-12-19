@@ -127,6 +127,8 @@ pub struct AppState {
     pub search_focus_tick: u64,
     pub last_bell: bool,
     pub menu_hover: Option<usize>,
+    pub font_menu_open: bool,
+    pub prev_font: String,
     pub vertical_box: Option<gtk::Box>,
     pub right_col: Option<gtk::Box>,
 }

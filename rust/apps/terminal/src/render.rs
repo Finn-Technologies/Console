@@ -27,9 +27,13 @@ pub fn measure(cr: &cairo::Context, font_family: &str, font_px: f64) -> Metrics 
 }
 
 pub fn pad_x(split: bool) -> f64 { if split { 24.0 } else { 30.0 } }
-pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool, compact: bool) -> f64 {
+pub fn fetch_scale(font_px: f64) -> f64 { (font_px / 13.0).clamp(0.75, 1.75) }
+pub fn pad_y(banner_visible: bool, split: bool, alt: bool, vertical: bool, compact: bool, scale: f64) -> f64 {
     if alt { if split { 10.0 } else { 14.0 } }
-    else if banner_visible { if compact { 162.0 } else { 244.0 } }
+    else if banner_visible {
+        let s = scale.clamp(0.75, 1.75);
+        if compact { 14.0 + 136.0 * s + 12.0 } else { 18.0 + 198.0 * s + 28.0 }
+    }
     else if split { 28.0 }
     else if vertical { 50.0 }
     else { 28.0 }
@@ -610,11 +614,12 @@ pub fn draw(cr: &cairo::Context, width: f64, height: f64, st: &RenderState) {
     let alt = grid.alt_screen_active();
     let px = pad_x(st.split);
     let compact_banner = st.split || width < 760.0;
-    let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical", compact_banner);
+    let fscale = fetch_scale(st.font_px);
+    let py = pad_y(st.show_banner && !alt, st.split, alt, st.config.tab_position == "vertical", compact_banner, fscale);
 
     if st.show_banner && !alt {
         if let Some(info) = st.banner {
-            draw_fetch_banner(cr, px, if compact_banner { 14.0 } else { 18.0 }, width - 2.0 * px, scheme, info, st.font_family, compact_banner);
+            draw_fetch_banner(cr, px, if compact_banner { 14.0 } else { 18.0 }, width - 2.0 * px, scheme, info, st.font_family, compact_banner, fscale, st.config.fetch_rain, st.rain_tick);
         }
     }
 
@@ -786,7 +791,15 @@ fn draw_suggestions(cr: &cairo::Context, st: &RenderState, width: f64, height: f
     text_ui_vcenter(cr, x + 12.0, y + h - 12.0, "Tab / ↑↓ select · Enter apply · Esc close", 9.8, 400, chrome.fetch_scheme, 0.95, "left");
 }
 
-pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, compact: bool) {
+#[allow(clippy::too_many_arguments)]
+pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, scheme: &Scheme, info: &FetchInfo, mono: &str, compact: bool, scale: f64, rain_level: i32, rain_tick: u64) -> f64 {
+    let scale = scale.clamp(0.75, 1.75);
+    cr.save().ok();
+    cr.translate(x, y);
+    cr.scale(scale, scale);
+    let x = 0.0f64;
+    let y = 0.0f64;
+    let max_width = (max_width / scale).max(220.0);
     let chrome = &scheme.chrome;
     let card_w = if compact { max_width.max(260.0) } else { max_width.min(640.0) };
     let card_h = if compact { 136.0 } else { 198.0 };
@@ -799,6 +812,41 @@ pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, sc
     let card_fill = scheme.panel.mix(scheme.bg, 0.28);
     fill_round(cr, x, y, card_w, card_h, 16.0, card_fill, 0.86);
     stroke_round(cr, x + 0.5, y + 0.5, card_w - 1.0, card_h - 1.0, 16.0, scheme.line.mix(Rgb::new(255, 255, 255), 0.18), 0.72, 1.0);
+    // Fetch rain drawn inside the card, behind the text, animated by `rain_tick`.
+    if rain_level > 0 && scheme.is_hacker() {
+        cr.save().ok();
+        rounded_rect_path(cr, x, y, card_w, card_h, 16.0);
+        cr.clip();
+        let glyphs = ['0','1','<','>','/','\\','#','$','%','+','*','=',';',':','_','^','~'];
+        let gn = glyphs.len() as i64;
+        let tick = rain_tick as i64;
+        let fs = if compact { 10.0 } else { 11.0 };
+        cr.select_font_face(mono, cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        cr.set_font_size(fs);
+        let col_w = if compact { 10.5 } else { 12.0 };
+        let row_h = if compact { 13.5 } else { 15.0 };
+        let cols = (card_w / col_w).floor() as i64;
+        let rows = (card_h / row_h).ceil() as i64;
+        let len = if rain_level >= 2 { 10 } else { 7 };
+        for col in 0..cols {
+            let speed = 1 + hash3(col, 11, 0) % 2;
+            let head = ((hash3(col, 5, 0) + tick * speed / 2) % (rows + 6)) - 3;
+            for i in 0..len {
+                let r = head - i;
+                if r < 0 || r >= rows { continue; }
+                if rain_level == 1 && (col + i + r) % 2 == 0 { continue; }
+                let gi = hash3(col * 131 + r, tick / 4, 17).rem_euclid(gn) as usize;
+                let boost = if rain_level >= 2 { 1.25 } else { 0.8 };
+                let alpha = (if i == 0 { 0.34 } else { (0.19 - i as f64 * 0.022).max(0.03) }) * boost;
+                set_rgb(cr, if i == 0 { scheme.bright[2] } else { scheme.accent }, alpha);
+                cr.move_to(x + col as f64 * col_w + 2.0, y + r as f64 * row_h + fs);
+                let mut b = [0u8; 4];
+                let _ = cr.show_text(glyphs[gi].encode_utf8(&mut b));
+            }
+        }
+        cr.new_path();
+        cr.restore().ok();
+    }
     // top accent hairline
     {
         let (r, g, b) = scheme.accent.f();
@@ -881,6 +929,8 @@ pub fn draw_fetch_banner(cr: &cairo::Context, x: f64, y: f64, max_width: f64, sc
     }
     let hint = if compact { "F5" } else { "F5 · Fetch Extended" };
     text_mono(cr, mono, x + card_w - pad, fy + if compact { 6.0 } else { 7.0 }, hint, if compact { 9.0 } else { 10.0 }, 400, chrome.fetch_scheme, 0.9, "right");
+    cr.restore().ok();
+    card_h * scale
 }
 
 fn is_custom_cell(ch: char) -> bool {

@@ -102,7 +102,7 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
     let state = AppState {
         config: cfg,
         schemes,
-        font_family,
+        font_family: font_family.clone(),
         font_size,
         tabs: Vec::new(),
         tab_icons: std::collections::HashMap::new(),
@@ -121,6 +121,8 @@ pub fn build_app(glass: &GlassWindow, start_dir: std::path::PathBuf) -> Rc<RefCe
         overlay_canvas,
         overlay: OverlayState::None,
         menu_hover: None,
+        font_menu_open: false,
+        prev_font: if font_family == config::hacker_mono_font() { config::preferred_mono_font() } else { font_family.clone() },
         toasts: Vec::new(),
         fetch_info,
         status_data: RefCell::new(crate::state::StatusData::default()),
@@ -216,12 +218,24 @@ pub(crate) fn apply_layout(app: &Rc<RefCell<AppState>>, resize: bool) {
 }
 
 fn sync_overlay(app: &Rc<RefCell<AppState>>) {
+    if !matches!(app.borrow().overlay, OverlayState::Appearance) {
+        app.borrow_mut().font_menu_open = false;
+    }
     let (visible, pass, focus) = {
         let s = app.borrow();
         let active = !matches!(s.overlay, OverlayState::None);
         let broadcast = s.is_split() && s.broadcast;
         (active || !s.toasts.is_empty() || broadcast, !active, active)
     };
+    if !matches!(app.borrow().overlay, OverlayState::None) {
+        let (hovered, rail) = {
+            let mut s = app.borrow_mut();
+            let hovered = s.rail_hover.is_some();
+            s.rail_hover = None;
+            (hovered, s.rail.clone())
+        };
+        if hovered { rail.queue_draw(); }
+    }
     let (canvas, root) = { let s = app.borrow(); (s.overlay_canvas.clone(), s.root_overlay.clone()) };
     canvas.set_visible(visible);
     root.set_overlay_pass_through(&canvas, pass);
@@ -374,6 +388,23 @@ pub fn update_status(app: &Rc<RefCell<AppState>>) {
     };
     *app.borrow().status_data.borrow_mut() = sd;
     app.borrow().status.queue_draw();
+}
+
+pub(crate) fn open_config_in_tab(app: &Rc<RefCell<AppState>>, path: &std::path::Path) {
+    {
+        let mut s = app.borrow_mut();
+        s.split_left = None;
+        s.split_right = None;
+        s.broadcast = false;
+    }
+    add_tab(app);
+    let raw = path.to_string_lossy();
+    let quoted = format!("'{}'", raw.replace('\'', "'\\''"));
+    let cmd = format!("nano -- {quoted}\n");
+    let pane = app.borrow().active_pane();
+    if let Some(p) = pane {
+        terminal::write_input(app, &p, cmd.as_bytes());
+    }
 }
 
 pub fn add_tab(app: &Rc<RefCell<AppState>>) {
@@ -568,15 +599,32 @@ fn reset_zoom(app: &Rc<RefCell<AppState>>) {
 }
 
 pub(crate) fn set_scheme(app: &Rc<RefCell<AppState>>, idx: i32) {
+    let mut font_changed = false;
     {
         let mut s = app.borrow_mut();
         if s.config.color_scheme == idx { return; }
+        let was_hacker = s.current_scheme().is_hacker();
         s.config.color_scheme = idx;
         let sch = s.current_scheme();
+        let hacker = sch.is_hacker();
+        if hacker && !was_hacker {
+            if s.font_family != config::hacker_mono_font() {
+                s.prev_font = s.font_family.clone();
+                s.font_family = config::hacker_mono_font();
+                s.config.font_family = s.font_family.clone();
+                font_changed = true;
+            }
+        } else if !hacker && was_hacker && s.font_family == config::hacker_mono_font() {
+            let restore = if s.prev_font.is_empty() { config::preferred_mono_font() } else { s.prev_font.clone() };
+            s.font_family = restore.clone();
+            s.config.font_family = restore;
+            font_changed = true;
+        }
         s.fetch_info = fetch::collect(&sch);
         s.config.save();
         s.config.save_runtime_theme();
     }
+    let _ = font_changed;
     terminal::resize_all(app);
     app.borrow().queue_draw_all();
     redraw_settings(app);
@@ -585,7 +633,14 @@ pub(crate) fn set_scheme(app: &Rc<RefCell<AppState>>, idx: i32) {
 }
 
 pub(crate) fn set_font_family(app: &Rc<RefCell<AppState>>, family: &str) {
-    { let mut s = app.borrow_mut(); if s.font_family == family { return; } s.font_family = family.to_owned(); s.config.font_family = family.to_owned(); s.config.save(); }
+    {
+        let mut s = app.borrow_mut();
+        if s.font_family == family { return; }
+        if !s.current_scheme().is_hacker() { s.prev_font = family.to_owned(); }
+        s.font_family = family.to_owned();
+        s.config.font_family = family.to_owned();
+        s.config.save();
+    }
     terminal::resize_all(app);
     app.borrow().queue_draw_all();
     redraw_settings(app);
@@ -648,12 +703,12 @@ fn show_close_window_alert(app: &Rc<RefCell<AppState>>, tabs: usize, split: bool
     sync_overlay(app);
 }
 
-fn close_overlay(app: &Rc<RefCell<AppState>>) {
-    let was_picker = matches!(app.borrow().overlay, OverlayState::IconPicker { .. });
+pub(crate) fn close_overlay(app: &Rc<RefCell<AppState>>) {
     app.borrow_mut().overlay = OverlayState::None;
+    app.borrow_mut().font_menu_open = false;
     sync_overlay(app);
     focus_active(app);
-    if was_picker && app.borrow().reopen_settings {
+    if app.borrow().reopen_settings {
         app.borrow_mut().reopen_settings = false;
         if let Some(w) = app.borrow().settings_window.clone() { w.window.show(); w.window.present(); }
     }
@@ -939,10 +994,6 @@ fn setup_header(app: &Rc<RefCell<AppState>>) {
                 if let Some(add) = layout.add { if hit(add, x, y) { add_tab(&a); return glib::Propagation::Stop; } }
                 if hit(layout.refresh, x, y) { refresh_fetch(&a); return glib::Propagation::Stop; }
                 if hit(layout.split, x, y) { toggle_split(&a); return glib::Propagation::Stop; }
-                if hit(layout.stepper, x, y) {
-                    zoom_font(&a, if x < layout.stepper.0 + layout.stepper.2 * 0.5 { -1 } else { 1 });
-                    return glib::Propagation::Stop;
-                }
                 if hit(layout.clear, x, y) {
                     let active = a.borrow().active_pane();
                     if let Some(p) = active { terminal::clear_screen(&a, &p); }
@@ -1140,7 +1191,6 @@ struct RailTab {
 struct RailLayout {
     tabs: Vec<RailTab>,
     new_tab: (f64, f64, f64, f64),
-    stepper: (f64, f64, f64, f64),
     buttons: [(f64, f64, f64, f64); 5],
 }
 
@@ -1155,9 +1205,8 @@ fn rail_layout(app: &AppState, height: f64) -> RailLayout {
         (182.0, row_y, 36.0, 34.0),
     ];
     let new_tab = (12.0, row_y - 46.0, 212.0, 38.0);
-    let stepper = (12.0, new_tab.1 - 38.0, 212.0, 32.0);
     let tabs_start = 64.0;
-    let tabs_limit = (stepper.1 - 10.0).max(tabs_start + 42.0);
+    let tabs_limit = (new_tab.1 - 10.0).max(tabs_start + 42.0);
     let max_tabs = (((tabs_limit - tabs_start) / 42.0).floor() as usize).max(1);
     let mut tabs = Vec::new();
     let mut y = tabs_start;
@@ -1169,7 +1218,7 @@ fn rail_layout(app: &AppState, height: f64) -> RailLayout {
         tabs.push(RailTab { id: p.id, x: 12.0, y, w: 212.0, h: 40.0, close });
         y += 42.0;
     }
-    RailLayout { tabs, new_tab, stepper, buttons }
+    RailLayout { tabs, new_tab, buttons }
 }
 
 fn top_left_round_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
@@ -1244,13 +1293,6 @@ fn draw_rail(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     stroke_round(cr, nt.0 + 0.5, nt.1 + 0.5, nt.2 - 1.0, nt.3 - 1.0, 11.0, if ch.light { Rgb::hex(0xFFFFFF) } else { ch.control_stroke.0 }, if ch.light { 0.95 } else { ch.control_stroke.1 }, 1.0);
     draw_icon(cr, "plus", nt.0 + 14.0, nt.1 + 11.0, 16.0, sch.accent, 0.95);
     text_ui_vcenter(cr, nt.0 + 38.0, nt.1 + nt.3 * 0.5, "New tab", 13.0, 600, ch.ink, 1.0, "left");
-    // Font stepper
-    let st = layout.stepper;
-    fill_round(cr, st.0, st.1, st.2, st.3, 9.0, ch.stepper_fill.0, ch.stepper_fill.1);
-    stroke_round(cr, st.0 + 0.5, st.1 + 0.5, st.2 - 1.0, st.3 - 1.0, 9.0, ch.stepper_stroke.0, ch.stepper_stroke.1, 1.0);
-    draw_icon(cr, "minus", st.0 + 10.0, st.1 + 9.5, 13.0, ch.icon, 0.9);
-    text_mono_vcenter(cr, &app.font_family, st.0 + st.2 * 0.5, st.1 + st.3 * 0.5, &format!("{} px", app.config.font_size), 11.5, 500, ch.icon, 1.0, "center");
-    draw_icon(cr, "plus", st.0 + st.2 - 23.0, st.1 + 9.5, 13.0, ch.icon, 0.9);
     // Icon-only controls: Split, Refresh, Clear, More, Settings
     let icons = ["columns-2", "refresh-cw", "trash", "more-horizontal", "sliders-horizontal"];
     let names = ["Split screen", "Refresh fetch", "Clear terminal", "More actions", "Settings"];
@@ -1298,6 +1340,10 @@ fn setup_rail(app: &Rc<RefCell<AppState>>) {
         app.borrow().rail.connect_button_press_event(move |w, ev| {
             let height = f64::from(w.allocated_height());
             let (x, y) = ev.position();
+            if a.borrow().rail_hover.is_some() {
+                a.borrow_mut().rail_hover = None;
+                w.queue_draw();
+            }
             let button = ev.button();
             let layout = { let s = a.borrow(); rail_layout(&s, height) };
             if button == 1 && ev.event_type() == gdk::EventType::DoubleButtonPress {
@@ -1344,10 +1390,6 @@ fn setup_rail(app: &Rc<RefCell<AppState>>) {
                         }
                         return glib::Propagation::Stop;
                     }
-                }
-                if hit(layout.stepper, x, y) {
-                    zoom_font(&a, if x < layout.stepper.0 + layout.stepper.2 * 0.5 { -1 } else { 1 });
-                    return glib::Propagation::Stop;
                 }
                 if x < 48.0 && y < 48.0 { show_main_menu(&a, 12.0, 52.0); return glib::Propagation::Stop; }
                 if a.borrow().editing_tab.is_some() { commit_rename(&a); return glib::Propagation::Stop; }
@@ -1532,6 +1574,48 @@ fn start_overlay_toggle(app: &Rc<RefCell<AppState>>, id: &'static str, from: boo
     kick_anim(app);
 }
 
+fn appearance_fonts() -> Vec<(String, String)> { config::font_options() }
+
+fn draw_panel_segmented(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, labels: &[&str], selected: usize, light: bool, hacker: bool, ink: Rgb, dim: Rgb, accent: Rgb, border: Rgb) {
+    fill_round(cr, x, y, w, h, 9.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.045 } else { 0.06 });
+    stroke_round(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 9.0, border, if light { 0.10 } else { 0.13 }, 1.0);
+    let n = labels.len().max(1) as f64;
+    let inner_w = (w - 6.0) / n;
+    for (i, label) in labels.iter().enumerate() {
+        let sx = x + 3.0 + i as f64 * inner_w;
+        let sel = i == selected;
+        if sel {
+            fill_round(cr, sx, y + 3.0, inner_w, h - 6.0, 7.0, accent, if hacker { 0.16 } else { 0.15 });
+            stroke_round(cr, sx + 0.5, y + 3.5, inner_w - 1.0, h - 7.0, 7.0, accent, 0.55, 1.0);
+        }
+        text_ui_vcenter(cr, sx + inner_w * 0.5, y + h * 0.5, label, 11.5, 500, if sel { ink } else { dim }, if sel { 1.0 } else { 0.92 }, "center");
+    }
+}
+
+fn draw_appearance_font_menu(cr: &cairo::Context, app: &AppState, px: f64, menu_y: f64, light: bool, hacker: bool, ink: Rgb, dim: Rgb, accent: Rgb, border: Rgb) {
+    let opts = appearance_fonts();
+    let x = px + 16.0;
+    let w = 328.0;
+    let row_h = 34.0;
+    let h = opts.len() as f64 * row_h + 12.0;
+    for i in 0..4 {
+        let spread = 2.0 + i as f64 * 2.0;
+        fill_round(cr, x - spread, menu_y - spread * 0.25 + 3.0, w + spread * 2.0, h + spread, 13.0, Rgb::hex(0x000000), 0.028 - i as f64 * 0.0045);
+    }
+    let fill = if light { Rgb::hex(0xFFFFFF) } else if hacker { Rgb::hex(0x061009) } else { Rgb::hex(0x101827) };
+    fill_round(cr, x, menu_y, w, h, 11.0, fill, 0.985);
+    stroke_round(cr, x + 0.5, menu_y + 0.5, w - 1.0, h - 1.0, 11.0, border, if light { 0.12 } else { 0.18 }, 1.0);
+    for (i, (name, license)) in opts.iter().enumerate() {
+        let ry = menu_y + 4.0 + i as f64 * row_h;
+        let selected = name == &app.font_family;
+        if selected {
+            fill_round(cr, x + 5.0, ry, w - 10.0, row_h - 2.0, 8.0, accent, if light { 0.12 } else { 0.15 });
+        }
+        text_ui_vcenter(cr, x + 16.0, ry + row_h * 0.5 - 1.0, name, 12.5, if selected { 600 } else { 500 }, ink, 1.0, "left");
+        text_ui_vcenter(cr, x + w - 12.0, ry + row_h * 0.5 - 1.0, license, 10.5, 400, dim, 0.85, "right");
+    }
+}
+
 fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
     let _ = height;
     let sch = app.current_scheme();
@@ -1540,7 +1624,7 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
     let px = width - 376.0;
     let py = 54.0;
     let pw = 360.0;
-    let ph = 600.0;
+    let ph = if hacker { 616.0 } else { 566.0 };
     let ink = if light { Rgb::hex(0x0F141A) } else if hacker { Rgb::hex(0xCFFFE2) } else { sch.ink };
     let dim = if light { Rgb::hex(0x525866) } else if hacker { Rgb::hex(0x57B985) } else { sch.dim };
     let section = if light { Rgb::hex(0x6B7280) } else { dim };
@@ -1549,14 +1633,12 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
     let panel_alpha = if light { 0.965 } else { 0.945 };
     let border = if light { Rgb::hex(0x0F141A) } else if hacker { Rgb::hex(0x39FF88) } else { Rgb::hex(0xFFFFFF) };
     let border_a = if light { 0.12 } else if hacker { 0.22 } else { 0.16 };
-    // layered soft shadow, no hard offset blob
     for i in 0..6 {
         let spread = 4.0 + i as f64 * 3.0;
         fill_round(cr, px - spread, py - spread * 0.30 + 5.0, pw + spread * 2.0, ph + spread, 20.0 + spread * 0.35, Rgb::hex(0x000000), 0.032 - i as f64 * 0.0045);
     }
     fill_round(cr, px, py, pw, ph, 20.0, panel_bg, panel_alpha);
     stroke_round(cr, px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, 20.0, border, border_a, 1.0);
-    // subtle top highlight
     let (hr, hg, hb) = (if light { 0.0 } else { 1.0 }, if light { 0.0 } else { 1.0 }, if light { 0.0 } else { 1.0 });
     let hl = cairo::LinearGradient::new(px, py, px, py + 28.0);
     hl.add_color_stop_rgba(0.0, hr, hg, hb, if light { 0.04 } else { 0.07 });
@@ -1567,35 +1649,47 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
     cr.set_line_width(1.0); let _ = cr.stroke(); cr.new_path();
     text_ui_vcenter(cr, px + 20.0, py + 25.0, "Appearance", 17.0, 600, ink, 1.0, "left");
     draw_icon(cr, "x", px + 324.0, py + 17.0, 16.0, dim, 0.95);
-    // COLOR SCHEME
-    text_ui_vcenter(cr, px + 20.0, py + 57.0, "Colour scheme", 11.5, 600, section, 0.95, "left");
+
+    // Colour scheme grid
+    let scheme_label_y = py + if hacker { 55.0 } else { 57.0 };
+    let grid_y = py + if hacker { 70.0 } else { 75.0 };
+    let item_h = if hacker { 28.0 } else { 30.0 };
+    let row_step = if hacker { 31.0 } else { 35.0 };
+    text_ui_vcenter(cr, px + 20.0, scheme_label_y, "Colour scheme", 11.5, 600, section, 0.95, "left");
     let schemes: Vec<_> = app.schemes.iter().take(8).collect();
     for (i, s) in schemes.iter().enumerate() {
         let col = i % 2;
         let row = i / 2;
         let x = px + if col == 0 { 16.0 } else { 184.0 };
-        let y = py + 75.0 + row as f64 * 35.0;
+        let y = grid_y + row as f64 * row_step;
         let selected = i as i32 == app.config.color_scheme;
         if selected {
-            fill_round(cr, x, y, 160.0, 30.0, 9.0, accent, if hacker { 0.13 } else { 0.14 });
-            stroke_round(cr, x + 0.5, y + 0.5, 159.0, 29.0, 9.0, accent, if light { 0.55 } else { 0.55 }, 1.2);
+            fill_round(cr, x, y, 160.0, item_h, 9.0, accent, if hacker { 0.13 } else { 0.14 });
+            stroke_round(cr, x + 0.5, y + 0.5, 159.0, item_h - 1.0, 9.0, accent, 0.55, 1.2);
         }
         for (j, dot) in s.swatch.iter().enumerate() {
             let (r, g, b) = dot.f();
             cr.set_source_rgba(r, g, b, 1.0);
-            cr.arc(x + 12.0 + j as f64 * 8.5, y + 15.0, 2.8, 0.0, std::f64::consts::TAU);
+            cr.arc(x + 12.0 + j as f64 * 8.5, y + item_h * 0.5, 2.8, 0.0, std::f64::consts::TAU);
             let _ = cr.fill(); cr.new_path();
         }
         let tc = if selected { ink } else { dim };
-        text_ui_vcenter(cr, x + 54.0, y + 15.0, &s.name, 11.5, if selected { 600 } else { 400 }, tc, if selected { 1.0 } else { 0.92 }, "left");
+        text_ui_vcenter(cr, x + 54.0, y + item_h * 0.5, &s.name, 11.5, if selected { 600 } else { 400 }, tc, if selected { 1.0 } else { 0.92 }, "left");
     }
+
+    // Font selector (both normal and hacker)
+    let font_label_y = py + if hacker { 207.0 } else { 228.0 };
+    let font_field_y = py + if hacker { 221.0 } else { 244.0 };
+    let font_field_h = if hacker { 36.0 } else { 38.0 };
+    text_ui_vcenter(cr, px + 20.0, font_label_y, "Font", 11.5, 600, section, 0.95, "left");
+    fill_round(cr, px + 16.0, font_field_y, 328.0, font_field_h, 10.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.045 } else { 0.065 });
+    stroke_round(cr, px + 16.5, font_field_y + 0.5, 327.0, font_field_h - 1.0, 10.0, border, if light { 0.10 } else { 0.13 }, 1.0);
+    text_ui_vcenter(cr, px + 28.0, font_field_y + font_field_h * 0.5, &app.font_family, 12.5, 500, ink, 1.0, "left");
+    let family_w = ui_width(cr, &app.font_family, 12.5, 500);
+    text_ui_vcenter(cr, px + 28.0 + family_w + 8.0, font_field_y + font_field_h * 0.5, "· AaBb 0123", 12.0, 400, dim, 0.9, "left");
+    draw_icon(cr, "chevron-down", px + 318.0, font_field_y + font_field_h * 0.5 - 7.0, 14.0, dim, 0.9);
+
     if !hacker {
-        text_ui_vcenter(cr, px + 20.0, py + 228.0, "Font", 11.5, 600, section, 0.95, "left");
-        fill_round(cr, px + 16.0, py + 244.0, 328.0, 38.0, 10.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.045 } else { 0.065 });
-        stroke_round(cr, px + 16.5, py + 244.5, 327.0, 37.0, 10.0, border, if light { 0.10 } else { 0.13 }, 1.0);
-        text_ui_vcenter(cr, px + 28.0, py + 263.0, &app.font_family, 12.5, 500, ink, 1.0, "left");
-        text_ui_vcenter(cr, px + 28.0 + ui_width(cr, &app.font_family, 12.5, 500) + 8.0, py + 263.0, "· AaBb 0123", 12.0, 400, dim, 0.9, "left");
-        draw_icon(cr, "chevron-down", px + 318.0, py + 256.0, 14.0, dim, 0.9);
         text_ui_vcenter(cr, px + 20.0, py + 308.0, "Font size", 12.5, 400, ink, 0.92, "left");
         let sx = px + 244.0; let sy = py + 292.0;
         fill_round(cr, sx, sy, 100.0, 30.0, 9.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.045 } else { 0.065 });
@@ -1603,21 +1697,34 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
         draw_icon(cr, "minus", sx + 8.0, sy + 8.5, 13.0, ink, 0.85);
         text_mono_vcenter(cr, &app.font_family, sx + 50.0, sy + 15.0, &format!("{} px", app.config.font_size), 11.5, 500, ink, 0.95, "center");
         draw_icon(cr, "plus", sx + 79.0, sy + 8.5, 13.0, ink, 0.85);
+
         text_ui_vcenter(cr, px + 20.0, py + 340.0, "Window", 11.5, 600, section, 0.95, "left");
         text_ui_vcenter(cr, px + 20.0, py + 372.0, "Blur background", 12.5, 400, ink, 0.92, "left");
         draw_toggle(cr, px + 302.0, py + 361.0, overlay_toggle_progress(app, "ov_blur", app.config.blur_background), false, light);
         text_ui_vcenter(cr, px + 20.0, py + 406.0, "Transparency", 12.5, 400, ink, 0.92, "left");
         text_mono_vcenter(cr, &app.font_family, px + 340.0, py + 406.0, &format!("{:.0}%", app.config.transparency), 11.5, 400, dim, 1.0, "right");
-        draw_slider(cr, px + 20.0, py + 430.0, 320.0, app.config.transparency / 100.0, accent, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.12 } else { 0.15 });
-        text_ui(cr, px + 20.0, py + 448.0, "0 % = opaque, 100 % = wallpaper only.", 10.5, 400, dim, 0.88, "left");
-        text_ui_vcenter(cr, px + 20.0, py + 482.0, "Cursor blink", 12.5, 400, ink, 0.92, "left");
-        draw_toggle(cr, px + 302.0, py + 471.0, overlay_toggle_progress(app, "ov_cursor", app.config.cursor_blink), false, light);
-        text_ui_vcenter(cr, px + 20.0, py + 518.0, "Copy on select", 12.5, 400, ink, 0.92, "left");
-        draw_toggle(cr, px + 302.0, py + 507.0, overlay_toggle_progress(app, "ov_copy", app.config.copy_on_select), false, light);
-        cfg_rgb(cr, px + 20.0, py + 548.0, 320.0, 1.0, border, if light { 0.10 } else { 0.10 });
-        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply immediately.", 10.8, 400, dim, 0.9, "left");
+        draw_slider(cr, px + 20.0, py + 428.0, 320.0, app.config.transparency / 100.0, accent, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.12 } else { 0.15 });
+        text_ui_vcenter(cr, px + 20.0, py + 464.0, "Cursor blink", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 453.0, overlay_toggle_progress(app, "ov_cursor", app.config.cursor_blink), false, light);
+        text_ui_vcenter(cr, px + 20.0, py + 500.0, "Copy on select", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 489.0, overlay_toggle_progress(app, "ov_copy", app.config.copy_on_select), false, light);
+        text_ui_vcenter(cr, px + 20.0, py + 536.0, "Background", 12.5, 400, ink, 0.92, "left");
+        draw_panel_segmented(cr, px + 184.0, py + 522.0, 160.0, 28.0, &["Black", "Blurred"], if app.config.background == "blurred" { 1 } else { 0 }, light, false, ink, dim, accent, border);
     } else {
-        text_ui_vcenter(cr, px + 20.0, py + 226.0, "Effects", 11.5, 600, section, 0.95, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 275.0, "Window", 11.5, 600, section, 0.95, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 299.0, "Background", 12.5, 400, ink, 0.92, "left");
+        draw_panel_segmented(cr, px + 184.0, py + 285.0, 160.0, 28.0, &["Black", "Blurred"], if app.config.background == "blurred" { 1 } else { 0 }, light, true, ink, dim, accent, border);
+        text_ui_vcenter(cr, px + 20.0, py + 331.0, "Blur background", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 321.0, overlay_toggle_progress(app, "ov_blur", app.config.blur_background), true, false);
+        text_ui_vcenter(cr, px + 20.0, py + 365.0, "Transparency", 12.5, 400, ink, 0.92, "left");
+        text_mono_vcenter(cr, &app.font_family, px + 340.0, py + 365.0, &format!("{:.0}%", app.config.transparency), 11.5, 400, dim, 1.0, "right");
+        draw_slider(cr, px + 20.0, py + 381.0, 320.0, app.config.transparency / 100.0, accent, Rgb::hex(0xFFFFFF), 0.15);
+        text_ui_vcenter(cr, px + 20.0, py + 413.0, "Cursor blink", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 403.0, overlay_toggle_progress(app, "ov_cursor", app.config.cursor_blink), true, false);
+        text_ui_vcenter(cr, px + 20.0, py + 447.0, "Copy on select", 12.5, 400, ink, 0.92, "left");
+        draw_toggle(cr, px + 302.0, py + 437.0, overlay_toggle_progress(app, "ov_copy", app.config.copy_on_select), true, false);
+
+        text_ui_vcenter(cr, px + 20.0, py + 471.0, "Effects", 11.5, 600, section, 0.95, "left");
         let effects: [(&str, bool, &'static str); 6] = [
             ("Rain", app.config.hacker_rain, "ov_h_rain"),
             ("Scanlines", app.config.hacker_scanlines, "ov_h_scan"),
@@ -1627,27 +1734,22 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
             ("Cursor glow", app.config.hacker_cursor_glow, "ov_h_glow"),
         ];
         for (i, (label, on, id)) in effects.iter().enumerate() {
-            let cy = py + 256.0 + i as f64 * 30.0;
-            text_ui_vcenter(cr, px + 20.0, cy, label, 12.5, 400, if *on { ink } else { dim }, if *on { 1.0 } else { 0.78 }, "left");
-            draw_toggle(cr, px + 302.0, cy - 11.0, overlay_toggle_progress(app, id, *on), true, false);
+            let col = i % 2;
+            let row = i / 2;
+            let lx = px + if col == 0 { 20.0 } else { 184.0 };
+            let tx = px + if col == 0 { 132.0 } else { 302.0 };
+            let cy = py + 489.0 + row as f64 * 24.0;
+            text_ui_vcenter(cr, lx, cy, label, 12.0, 400, if *on { ink } else { dim }, if *on { 1.0 } else { 0.78 }, "left");
+            draw_toggle(cr, tx, cy - 11.0, overlay_toggle_progress(app, id, *on), true, false);
         }
-        text_ui_vcenter(cr, px + 20.0, py + 446.0, "Fetch rain", 11.5, 600, section, 0.95, "left");
-        fill_round(cr, px + 20.0, py + 462.0, 320.0, 32.0, 10.0, Rgb::hex(0x0C2416), 1.0);
-        stroke_round(cr, px + 20.5, py + 462.5, 319.0, 31.0, 10.0, Rgb::hex(0x1E5E3A), 1.0, 1.0);
-        for (i, label) in ["Off", "Subtle", "Strong"].iter().enumerate() {
-            let sx = px + 23.0 + i as f64 * 104.0;
-            let sel = app.config.fetch_rain == i as i32;
-            if sel {
-                fill_round(cr, sx, py + 465.0, 102.0, 26.0, 8.0, Rgb::hex(0x39FF88), 0.15);
-                stroke_round(cr, sx + 0.5, py + 465.5, 101.0, 25.0, 8.0, Rgb::hex(0x39FF88), 1.0, 1.0);
-            }
-            text_ui_vcenter(cr, sx + 51.0, py + 478.0, label, 12.0, 500, if sel { Rgb::hex(0xD9FFE6) } else { Rgb::hex(0x7FA98D) }, 1.0, "center");
-        }
-        text_ui_vcenter(cr, px + 20.0, py + 512.0, "Hacker scheme only.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
-        cfg_rgb(cr, px + 20.0, py + 548.0, 320.0, 1.0, Rgb::hex(0x39FF88), 0.15);
-        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply immediately.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 565.0, "Fetch rain", 12.5, 400, ink, 0.92, "left");
+        draw_panel_segmented(cr, px + 194.0, py + 551.0, 150.0, 28.0, &["Off", "Subtle", "Strong"], app.config.fetch_rain.clamp(0, 2) as usize, light, true, ink, dim, accent, border);
     }
-    let _ = accent;
+
+    if app.font_menu_open {
+        let menu_y = py + if hacker { 263.0 } else { 284.0 };
+        draw_appearance_font_menu(cr, app, px, menu_y, light, hacker, ink, dim, accent, border);
+    }
 }
 
 struct SearchRects {
@@ -1993,11 +2095,14 @@ fn open_settings(app: &Rc<RefCell<AppState>>) {
 }
 
 fn show_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64, w: f64, entries: Vec<MenuEntry>, title: &str) {
-    let width = f64::from(app.borrow().window.allocated_width()).max(1120.0);
-    let height = f64::from(app.borrow().window.allocated_height()).max(720.0);
+    let (width, height, status_h) = {
+        let s = app.borrow();
+        (f64::from(s.window.allocated_width()).max(1120.0), f64::from(s.window.allocated_height()).max(720.0), if s.config.show_status_bar { 32.0 } else { 8.0 })
+    };
     let mh = menu_height(&entries);
     let mx = x.min(width - w - 12.0).max(8.0);
-    let my = y.min(height - mh - 12.0).max(8.0);
+    let max_bottom = height - status_h - 6.0;
+    let my = y.min(max_bottom - mh).max(8.0);
     app.borrow_mut().menu_hover = None;
     app.borrow_mut().overlay = OverlayState::Menu { x: mx, y: my, w, entries, title: title.into() };
     sync_overlay(app);
@@ -2047,14 +2152,14 @@ fn show_main_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
     { let a = app.clone(); items.push(MenuEntry::action("Broadcast input", "Ctrl+Shift+B", "activity", app.borrow().is_split(), move || toggle_broadcast(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Search", "Ctrl+Shift+F", "search", true, move || open_search(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
+    { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { open_appearance(&a); })); }
     { let a = app.clone(); items.push(MenuEntry::action("Hacker scheme", "Ctrl+Shift+H", "activity", true, move || toggle_hacker_scheme(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Fetch extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Clear terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
-    show_menu(app, x, y, 280.0, items, "menu");
+    show_menu(app, x, y, 300.0, items, "menu");
 }
 
 fn show_overflow_menu(app: &Rc<RefCell<AppState>>, right_x: f64, y: f64) {
@@ -2063,21 +2168,25 @@ fn show_overflow_menu(app: &Rc<RefCell<AppState>>, right_x: f64, y: f64) {
     let mut items = vec![
         MenuEntry::action("Copy all output", "", "copy", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::copy_all(&p); notify(&a, "Copied all output", "clipboard", "All output copied"); } }),
     ];
-    { let p = app.clone(); items.push(MenuEntry::action("Select All", "", "file-text", true, move || { if let Some(pane) = p.borrow().active_pane() { terminal::select_all(&pane); } })); }
+    { let p = app.clone(); items.push(MenuEntry::action("Select all", "", "file-text", true, move || { if let Some(pane) = p.borrow().active_pane() { terminal::select_all(&pane); } })); }
     { let a = app.clone(); items.push(MenuEntry::action("Paste", "Ctrl+Shift+V", "copy", true, move || { let id = a.borrow().active_id; terminal::paste_clipboard(&a, id, false); })); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Search", "Ctrl+Shift+F", "search", true, move || open_search(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Fetch extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     items.push(MenuEntry::sep());
-    { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
+    { let a = app.clone(); items.push(MenuEntry::action("Increase font size", "Ctrl+=", "plus", true, move || zoom_font(&a, 1))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Decrease font size", "Ctrl+-", "minus", true, move || zoom_font(&a, -1))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Reset font size", "Ctrl+0", "refresh-cw", true, move || { { let mut s = a.borrow_mut(); s.config.font_size = 13; s.font_size = 13.0; s.config.save(); } terminal::resize_all(&a); a.borrow().queue_draw_all(); redraw_settings(&a); })); }
+    items.push(MenuEntry::sep());
+    { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { open_appearance(&a); })); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("New tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Open split screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Clear terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
     let _ = has_sel;
-    show_menu(app, right_x - 292.0, y, 292.0, items, "overflow");
+    show_menu(app, right_x - 336.0, y, 336.0, items, "overflow");
 }
 
 fn show_tab_menu(app: &Rc<RefCell<AppState>>, id: u64, x: f64, y: f64) {
@@ -2111,7 +2220,7 @@ fn show_tab_menu(app: &Rc<RefCell<AppState>>, id: u64, x: f64, y: f64) {
         let a = app.clone();
         items.push(MenuEntry::action("Close other tabs", "", "x", count > 1, move || close_other_tabs(&a, id)));
     }
-    show_menu(app, x, y, 258.0, items, "tab");
+    show_menu(app, x, y, 280.0, items, "tab");
 }
 
 pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &impl IsA<gtk::Widget>, x: f64, y: f64) {
@@ -2135,7 +2244,7 @@ pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &im
     }
     {
         let p = pane.clone();
-        items.push(MenuEntry::action("Select All", "", "file-text", true, move || terminal::select_all(&p)));
+        items.push(MenuEntry::action("Select all", "", "file-text", true, move || terminal::select_all(&p)));
     }
     {
         let a = app.clone(); let p = pane.clone();
@@ -2148,7 +2257,7 @@ pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &im
     { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Fetch extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     items.push(MenuEntry::sep());
-    { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
+    { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { open_appearance(&a); })); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
     items.push(MenuEntry::sep());
     {
@@ -2160,7 +2269,7 @@ pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &im
     { let a = app.clone(); items.push(MenuEntry::action("Open split screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); let p = pane.clone(); items.push(MenuEntry::action("Clear terminal", "Ctrl+Shift+K", "trash", true, move || terminal::clear_screen(&a, &p))); }
-    show_menu(app, wx as f64, wy as f64, 292.0, items, "context");
+    show_menu(app, wx as f64, wy as f64, 336.0, items, "context");
 }
 
 fn toggle_hacker_scheme(app: &Rc<RefCell<AppState>>) {
@@ -2205,61 +2314,140 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                     let hacker = sch.is_hacker();
                     let px = width - 376.0;
                     let py = 54.0;
-                    let pw = 360.0; let ph = 600.0;
+                    let pw = 360.0;
+                    let ph = if hacker { 616.0 } else { 566.0 };
                     if hit((px + 306.0, py + 6.0, 44.0, 40.0), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
                     if !hit((px, py, pw, ph), x, y) { close_overlay(&a); return glib::Propagation::Stop; }
-                    let n_schemes = a.borrow().schemes.len().min(8);
-                    for i in 0..n_schemes {
-                        let cx = px + if i % 2 == 0 { 16.0 } else { 184.0 };
-                        let cy = py + 75.0 + (i / 2) as f64 * 35.0;
-                        if hit((cx, cy, 160.0, 30.0), x, y) { set_scheme(&a, i as i32); return glib::Propagation::Stop; }
-                    }
-                    if !hacker {
-                        if hit((px + 16.0, py + 244.0, 328.0, 38.0), x, y) {
-                            let fonts = config::monospace_fonts();
-                            let cur_f = a.borrow().font_family.clone();
-                            let pos = fonts.iter().position(|f| f == &cur_f).unwrap_or(0);
-                            let next = fonts[(pos + 1) % fonts.len()].clone();
-                            set_font_family(&a, &next);
+                    let font_field_y = py + if hacker { 221.0 } else { 244.0 };
+                    let font_field_h = if hacker { 36.0 } else { 38.0 };
+                    let menu_y = py + if hacker { 263.0 } else { 284.0 };
+                    if a.borrow().font_menu_open {
+                        let opts = appearance_fonts();
+                        let mh = opts.len() as f64 * 34.0 + 12.0;
+                        if hit((px + 16.0, menu_y, 328.0, mh), x, y) {
+                            let idx = (((y - (menu_y + 4.0)) / 34.0).floor() as isize).clamp(0, opts.len() as isize - 1) as usize;
+                            let name = opts[idx].0.clone();
+                            a.borrow_mut().font_menu_open = false;
+                            set_font_family(&a, &name);
+                            a.borrow().overlay_canvas.queue_draw();
                             return glib::Propagation::Stop;
                         }
+                        a.borrow_mut().font_menu_open = false;
+                        if hit((px + 16.0, font_field_y, 328.0, font_field_h), x, y) {
+                            a.borrow().overlay_canvas.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                        a.borrow().overlay_canvas.queue_draw();
+                        return glib::Propagation::Stop;
+                    }
+                    let n_schemes = a.borrow().schemes.len().min(8);
+                    let grid_y = py + if hacker { 70.0 } else { 75.0 };
+                    let item_h = if hacker { 28.0 } else { 30.0 };
+                    let row_step = if hacker { 31.0 } else { 35.0 };
+                    for i in 0..n_schemes {
+                        let cx = px + if i % 2 == 0 { 16.0 } else { 184.0 };
+                        let cy = grid_y + (i / 2) as f64 * row_step;
+                        if hit((cx, cy, 160.0, item_h), x, y) { set_scheme(&a, i as i32); return glib::Propagation::Stop; }
+                    }
+                    if hit((px + 16.0, font_field_y, 328.0, font_field_h), x, y) {
+                        let mut s = a.borrow_mut();
+                        s.font_menu_open = !s.font_menu_open;
+                        let c = s.overlay_canvas.clone();
+                        drop(s);
+                        c.queue_draw();
+                        return glib::Propagation::Stop;
+                    }
+                    if !hacker {
                         if hit((px + 244.0, py + 292.0, 100.0, 30.0), x, y) {
                             zoom_font(&a, if x < px + 244.0 + 50.0 { -1 } else { 1 });
                             return glib::Propagation::Stop;
                         }
-                        if hit((px + 302.0, py + 360.0, 38.0, 24.0), x, y) {
+                        if hit((px + 302.0, py + 357.0, 42.0, 30.0), x, y) {
                             let before = a.borrow().config.blur_background;
                             { let mut s = a.borrow_mut(); s.config.blur_background = !before; s.config.save(); }
                             start_overlay_toggle(&a, "ov_blur", before, !before);
                             a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
                             return glib::Propagation::Stop;
                         }
-                        if hit((px + 20.0, py + 426.0, 320.0, 24.0), x, y) {
+                        if hit((px + 20.0, py + 422.0, 320.0, 26.0), x, y) {
                             drag.set(true);
                             let frac = ((x - (px + 20.0)) / 320.0).clamp(0.0, 1.0);
                             { let mut s = a.borrow_mut(); s.config.transparency = (frac * 100.0).round(); s.config.save(); }
                             a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
                             return glib::Propagation::Stop;
                         }
-                        if hit((px + 302.0, py + 470.0, 38.0, 24.0), x, y) {
+                        if hit((px + 302.0, py + 449.0, 42.0, 30.0), x, y) {
                             let before = a.borrow().config.cursor_blink;
                             { let mut s = a.borrow_mut(); s.config.cursor_blink = !before; s.config.save(); }
                             start_overlay_toggle(&a, "ov_cursor", before, !before);
                             a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
                             return glib::Propagation::Stop;
                         }
-                        if hit((px + 302.0, py + 506.0, 38.0, 24.0), x, y) {
+                        if hit((px + 302.0, py + 485.0, 42.0, 30.0), x, y) {
                             let before = a.borrow().config.copy_on_select;
                             { let mut s = a.borrow_mut(); s.config.copy_on_select = !before; s.config.save(); }
                             start_overlay_toggle(&a, "ov_copy", before, !before);
                             a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
+                            return glib::Propagation::Stop;
+                        }
+                        if hit((px + 184.0, py + 520.0, 160.0, 32.0), x, y) {
+                            let val = if x < px + 184.0 + 80.0 { "black" } else { "blurred" };
+                            { let mut s = a.borrow_mut(); s.config.background = val.into(); s.config.save(); }
+                            a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
                             return glib::Propagation::Stop;
                         }
                     } else {
+                        if hit((px + 184.0, py + 283.0, 160.0, 32.0), x, y) {
+                            let val = if x < px + 184.0 + 80.0 { "black" } else { "blurred" };
+                            { let mut s = a.borrow_mut(); s.config.background = val.into(); s.config.save(); }
+                            a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
+                            return glib::Propagation::Stop;
+                        }
+                        if hit((px + 302.0, py + 317.0, 42.0, 30.0), x, y) {
+                            let before = a.borrow().config.blur_background;
+                            { let mut s = a.borrow_mut(); s.config.blur_background = !before; s.config.save(); }
+                            start_overlay_toggle(&a, "ov_blur", before, !before);
+                            a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
+                            return glib::Propagation::Stop;
+                        }
+                        if hit((px + 20.0, py + 374.0, 320.0, 26.0), x, y) {
+                            drag.set(true);
+                            let frac = ((x - (px + 20.0)) / 320.0).clamp(0.0, 1.0);
+                            { let mut s = a.borrow_mut(); s.config.transparency = (frac * 100.0).round(); s.config.save(); }
+                            a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
+                            return glib::Propagation::Stop;
+                        }
+                        if hit((px + 302.0, py + 399.0, 42.0, 30.0), x, y) {
+                            let before = a.borrow().config.cursor_blink;
+                            { let mut s = a.borrow_mut(); s.config.cursor_blink = !before; s.config.save(); }
+                            start_overlay_toggle(&a, "ov_cursor", before, !before);
+                            a.borrow().queue_draw_all(); a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
+                            return glib::Propagation::Stop;
+                        }
+                        if hit((px + 302.0, py + 433.0, 42.0, 30.0), x, y) {
+                            let before = a.borrow().config.copy_on_select;
+                            { let mut s = a.borrow_mut(); s.config.copy_on_select = !before; s.config.save(); }
+                            start_overlay_toggle(&a, "ov_copy", before, !before);
+                            a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
+                            return glib::Propagation::Stop;
+                        }
                         let ids: [&'static str; 6] = ["ov_h_rain", "ov_h_scan", "ov_h_vig", "ov_h_wander", "ov_h_glitch", "ov_h_glow"];
                         for i in 0..6 {
-                            let cy = py + 256.0 + i as f64 * 30.0;
-                            if hit((px + 302.0, cy - 11.0, 38.0, 24.0), x, y) {
+                            let col = i % 2;
+                            let row = i / 2;
+                            let cell_x = px + if col == 0 { 16.0 } else { 180.0 };
+                            let cy = py + 489.0 + row as f64 * 24.0;
+                            if hit((cell_x, cy - 12.0, 164.0, 24.0), x, y) {
                                 let before = {
                                     let s = a.borrow();
                                     match i {
@@ -2286,12 +2474,13 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                                 return glib::Propagation::Stop;
                             }
                         }
-                        for i in 0..3 {
-                            if hit((px + 20.0 + i as f64 * 104.0, py + 462.0, 104.0, 32.0), x, y) {
-                                { let mut s = a.borrow_mut(); s.config.fetch_rain = i as i32; s.config.save(); }
-                                a.borrow().overlay_canvas.queue_draw();
-                                return glib::Propagation::Stop;
-                            }
+                        if hit((px + 194.0, py + 549.0, 150.0, 32.0), x, y) {
+                            let idx = ((x - (px + 194.0)) / 50.0).floor().clamp(0.0, 2.0) as i32;
+                            { let mut s = a.borrow_mut(); s.config.fetch_rain = idx; s.config.save(); }
+                            a.borrow().queue_draw_all();
+                            a.borrow().overlay_canvas.queue_draw();
+                            redraw_settings(&a);
+                            return glib::Propagation::Stop;
                         }
                     }
                     glib::Propagation::Stop
@@ -2464,7 +2653,15 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
                     glib::Propagation::Stop
                 }
                 1 => {
-                    if key == k::Escape { close_overlay(&a); return glib::Propagation::Stop; }
+                    if key == k::Escape {
+                        if matches!(a.borrow().overlay, OverlayState::Appearance) && a.borrow().font_menu_open {
+                            a.borrow_mut().font_menu_open = false;
+                            a.borrow().overlay_canvas.queue_draw();
+                            return glib::Propagation::Stop;
+                        }
+                        close_overlay(&a);
+                        return glib::Propagation::Stop;
+                    }
                     if key == k::F5 && matches!(a.borrow().overlay, OverlayState::FetchExtended) {
                         refresh_fetch(&a); a.borrow().overlay_canvas.queue_draw(); return glib::Propagation::Stop;
                     }
@@ -2476,8 +2673,18 @@ fn setup_overlay(app: &Rc<RefCell<AppState>>) {
     }
 }
 
+pub(crate) fn restore_main_after_settings(app: &Rc<RefCell<AppState>>) {
+    let w = app.borrow().window.clone();
+    w.present();
+    focus_active(app);
+    app.borrow().queue_draw_all();
+}
+
 pub(crate) fn open_appearance(app: &Rc<RefCell<AppState>>) {
-    app.borrow_mut().overlay = OverlayState::Appearance;
+    let mut s = app.borrow_mut();
+    s.overlay = OverlayState::Appearance;
+    s.font_menu_open = false;
+    drop(s);
     sync_overlay(app);
 }
 
@@ -2503,7 +2710,7 @@ pub fn handle_key_shortcut(app: &Rc<RefCell<AppState>>, ev: &gdk::EventKey) -> b
             Some('d') | Some('l') => { toggle_split(app); return true; }
             Some('b') => { toggle_broadcast(app); return true; }
             Some('f') => { open_search(app); return true; }
-            Some('a') | Some('p') => { app.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(app); return true; }
+            Some('a') | Some('p') => { open_appearance(app); return true; }
             Some('h') => { toggle_hacker_scheme(app); return true; }
             Some('c') => {
                 let pane = app.borrow().active_pane();
@@ -2578,6 +2785,12 @@ fn connect_window_events(app: &Rc<RefCell<AppState>>) {
         win.connect_key_press_event(move |_, ev| {
             use gdk::keys::constants as k;
             if ev.keyval() == k::Escape && !matches!(a.borrow().overlay, OverlayState::None) {
+                let font_menu = matches!(a.borrow().overlay, OverlayState::Appearance) && a.borrow().font_menu_open;
+                if font_menu {
+                    a.borrow_mut().font_menu_open = false;
+                    a.borrow().overlay_canvas.queue_draw();
+                    return glib::Propagation::Stop;
+                }
                 let kind = { let s = a.borrow(); match &s.overlay { OverlayState::PasteGuard { .. } => 6, OverlayState::Search { .. } => 2, _ => 1 } };
                 if kind == 2 { close_search(&a); }
                 else { close_overlay(&a); if kind == 6 { terminal::cancel_paste(&a); } }

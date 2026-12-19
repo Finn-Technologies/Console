@@ -164,7 +164,8 @@ pub fn resize_pane(app: &Rc<RefCell<AppState>>, pane: &Rc<RefCell<Pane>>, width:
     let compact = split || width < 760;
     let show_banner = p.banner_visible && !alt;
     let px = render::pad_x(split);
-    let py = render::pad_y(show_banner, split, alt, vertical, compact);
+    let fscale = render::fetch_scale(font_px);
+    let py = render::pad_y(show_banner, split, alt, vertical, compact, fscale);
     let cols = (((f64::from(width) - 2.0 * px) / metrics.cw).floor().max(10.0)) as usize;
     let rows = (((f64::from(height) - py - 10.0) / metrics.ch).floor().max(3.0)) as usize;
     p.metrics = metrics;
@@ -204,7 +205,8 @@ fn setup_pane(app: &Rc<RefCell<AppState>>, pane: Rc<RefCell<Pane>>) {
             let compact = split || width < 760.0;
             let show_banner = p.banner_visible && !alt;
             let px = render::pad_x(split);
-            let py = render::pad_y(show_banner, split, alt, config.tab_position == "vertical", compact);
+            let fscale = render::fetch_scale(font_px);
+            let py = render::pad_y(show_banner, split, alt, config.tab_position == "vertical", compact, fscale);
             p.pad_x = px; p.pad_y = py;
             let grid = p.grid.borrow();
             let sel = if p.selection.is_empty() { None } else { Some(p.selection.normalized()) };

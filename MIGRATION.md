@@ -136,3 +136,27 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
   details, removed alert filler line, sentence-case section labels, and
   "n/a"/"Not available"/"None" instead of em-dash placeholders.
 - Provider modal compacted to 500×350 and centered in the new window.
+
+
+## 8. System-style settings, font picker, fetch scaling
+
+- Settings rebuilt to match the FinnOS system Settings app: 800×500 window,
+  250px GlassSidebar-style sidebar with search pill and circled icon badges,
+  526px content column with 6px row groups, adaptive light/dark palette via
+  `finn_ui::preferences`, 30×18 switches and window controls pill.
+- Font selection is a real menu in the Appearance overlay and a picker modal
+  in Settings (no cycling). Bundled OFL/MIT fonts are embedded and registered
+  with fontconfig at startup; licenses live in `rust/apps/terminal/assets/fonts`.
+- Hacker scheme auto-selects Share Tech Mono, and its Appearance panel now
+  exposes Background (Black/Blurred), Blur, Transparency, Cursor blink,
+  Copy on select, all effects and Fetch rain.
+- Vertical rail no longer shows a font stepper; font size lives in the
+  overflow menu (+/−/reset) and Appearance panel. Fetch banner scales with
+  font size, and Fetch rain renders animated matrix glyphs inside the card.
+- FinnOS scheme chrome switched to dark; Settings reloads adaptively.
+- Settings "Open file" opens `finn-terminal.conf` in nano inside a new
+  terminal tab; Config folder opens the folder. Overlays opened from Settings
+  hide it and restore it on close.
+- Menu widths widened and clamped above the status bar; stuck rail hover
+  tooltip cleared on overlay open. `vt::resize` now resizes the alt screen
+  and restores normalized grids (test added, 20 tests total).

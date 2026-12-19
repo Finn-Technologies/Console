@@ -102,6 +102,30 @@ pub struct TerminalGrid {
     pending_clipboard: Option<String>,
 }
 
+fn resize_matrix(cells: &[Vec<Cell>], old_cols: usize, old_rows: usize, new_cols: usize, new_rows: usize) -> Vec<Vec<Cell>> {
+    let mut next = vec![vec![Cell::default(); new_cols]; new_rows];
+    let copy_rows = old_rows.min(cells.len()).min(new_rows);
+    let row_offset = old_rows.saturating_sub(new_rows);
+    for y in 0..copy_rows {
+        let src_y = y + row_offset;
+        let Some(src) = cells.get(src_y) else { continue };
+        let copy_cols = old_cols.min(new_cols).min(src.len());
+        if copy_cols > 0 {
+            next[y][..copy_cols].copy_from_slice(&src[..copy_cols]);
+        }
+    }
+    next
+}
+
+fn normalize_matrix(mut cells: Vec<Vec<Cell>>, cols: usize, rows: usize) -> Vec<Vec<Cell>> {
+    cells.resize_with(rows, || vec![Cell::default(); cols]);
+    for row in &mut cells {
+        if row.len() < cols { row.resize(cols, Cell::default()); }
+        else { row.truncate(cols); }
+    }
+    cells
+}
+
 impl TerminalGrid {
     pub fn new(cols: usize, rows: usize) -> Self {
         let c = cols.max(2);
@@ -153,14 +177,13 @@ impl TerminalGrid {
         if c == self.cols && r == self.rows {
             return;
         }
-        let mut next = vec![vec![Cell::default(); c]; r];
-        let copy_rows = self.rows.min(r);
-        let copy_cols = self.cols.min(c);
-        let row_offset = self.rows.saturating_sub(r);
-        for y in 0..copy_rows {
-            let src_y = y + row_offset;
-            next[y][..copy_cols].copy_from_slice(&self.cells[src_y][..copy_cols]);
+        let old_cols = self.cols;
+        let old_rows = self.rows;
+        let next = resize_matrix(&self.cells, old_cols, old_rows, c, r);
+        if let Some(alt) = self.alt_cells.as_mut() {
+            *alt = resize_matrix(alt, old_cols, old_rows, c, r);
         }
+        let row_offset = self.rows.saturating_sub(r);
         self.cells = next;
         self.cols = c;
         self.rows = r;
@@ -715,7 +738,7 @@ impl TerminalGrid {
             self.wrap_pending = false;
         } else if !enable {
             if let Some(main) = self.alt_cells.take() {
-                self.cells = main;
+                self.cells = normalize_matrix(main, self.cols, self.rows);
                 let (x, y, st) = self.alt_saved_cursor;
                 self.cursor_x = x.min(self.cols - 1);
                 self.cursor_y = y.min(self.rows - 1);
@@ -935,5 +958,24 @@ mod tests {
         assert_eq!(g.scrollback_len(), 2);
         assert_eq!(g.line_text(0).trim_end(), "a");
         assert_eq!(g.line_text(2).trim_end(), "c");
+    }
+
+    #[test]
+    fn resize_keeps_alt_screen_consistent() {
+        let mut g = TerminalGrid::new(10, 5);
+        g.feed_bytes(b"main");
+        g.feed_bytes(b"\x1b[?1049h");
+        g.feed_bytes(b"alt");
+        g.resize(20, 10);
+        g.feed_bytes(b"\x1b[?1049l");
+        assert_eq!(g.cols, 20);
+        assert_eq!(g.rows, 10);
+        assert_eq!(g.cells.len(), 10);
+        assert!(g.cells.iter().all(|row| row.len() == 20));
+        g.feed_bytes(b"\x1b[?1049h");
+        g.resize(8, 4);
+        g.feed_bytes(b"\x1b[?1049l");
+        assert_eq!(g.cells.len(), 4);
+        assert!(g.cells.iter().all(|row| row.len() == 8));
     }
 }

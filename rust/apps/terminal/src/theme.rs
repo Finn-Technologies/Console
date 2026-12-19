@@ -305,7 +305,7 @@ fn make_scheme(
 
 
 
-fn chrome_finnos(s: &Scheme) -> Chrome { light_chrome(s, false) }
+fn chrome_finnos(s: &Scheme) -> Chrome { dark_chrome(s, false) }
 fn chrome_dracula(s: &Scheme) -> Chrome { dark_chrome(s, false) }
 fn chrome_solar(s: &Scheme) -> Chrome { light_chrome(s, true) }
 fn chrome_hacker(s: &Scheme) -> Chrome { dark_chrome(s, true) }
@@ -439,8 +439,9 @@ mod tests {
         }
         assert!(schemes.iter().any(|s| s.light));
         assert!(schemes.iter().any(|s| s.is_hacker()));
-        assert!(schemes[0].chrome.light);
+        assert!(!schemes[0].chrome.light);
         assert!(!schemes[1].chrome.light);
+        assert!(schemes.iter().find(|s| s.name == "Solarized Light").is_some_and(|s| s.chrome.light));
     }
     #[test]
     fn resolves_ansi_cube_and_truecolor() {

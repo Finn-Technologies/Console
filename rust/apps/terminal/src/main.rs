@@ -70,6 +70,7 @@ fn parse_args() -> PathBuf {
 }
 
 fn build_ui(gtk_app: &gtk::Application, start_dir: PathBuf) {
+    config::register_bundled_fonts();
     finn_ui::theme();
     let glass = GlassWindow::new("Terminal", 1120, 720, 18.0);
     glass.set_tint_alpha(0.78);

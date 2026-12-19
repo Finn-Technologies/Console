@@ -1,7 +1,42 @@
 //! Persistent terminal preferences (`~/.config/finn/finn-terminal.conf`).
 
-use std::{collections::HashMap, fs, path::{Path, PathBuf}};
+use std::{collections::HashMap, ffi::CString, fs, os::raw::{c_char, c_int, c_void}, path::{Path, PathBuf}, sync::Once};
 use crate::theme;
+
+#[link(name = "fontconfig")]
+extern "C" {
+    fn FcInit() -> c_int;
+    fn FcConfigGetCurrent() -> *mut c_void;
+    fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
+}
+
+const BUNDLED_FONTS: &[(&str, &[u8])] = &[
+    ("JetBrainsMono-Regular.ttf", include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
+    ("JetBrainsMono-Bold.ttf", include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
+    ("ShareTechMono-Regular.ttf", include_bytes!("../assets/fonts/ShareTechMono-Regular.ttf")),
+    ("Hack-Regular.ttf", include_bytes!("../assets/fonts/Hack-Regular.ttf")),
+    ("Hack-Bold.ttf", include_bytes!("../assets/fonts/Hack-Bold.ttf")),
+];
+
+/// Registers the bundled OFL/MIT monospace fonts with fontconfig for this process.
+pub fn register_bundled_fonts() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let dir = config_home().join("finn/fonts");
+        if fs::create_dir_all(&dir).is_err() { return; }
+        unsafe { FcInit(); }
+        for (name, bytes) in BUNDLED_FONTS {
+            let path = dir.join(name);
+            if !path.exists() && fs::write(&path, bytes).is_err() { continue; }
+            if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
+                unsafe {
+                    let cfg = FcConfigGetCurrent();
+                    FcConfigAppFontAddFile(cfg, cpath.as_ptr());
+                }
+            }
+        }
+    });
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -235,7 +270,7 @@ fn write_atomic(path: &Path, content: &str) {
     if fs::write(&tmp, content).is_ok() { let _ = fs::rename(&tmp, path); }
 }
 
-pub fn monospace_fonts() -> Vec<String> {
+fn system_mono_fonts() -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     if let Ok(output) = std::process::Command::new("fc-list").args([":spacing=mono", "family"]).output() {
         for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -247,23 +282,44 @@ pub fn monospace_fonts() -> Vec<String> {
             }
         }
     }
-    let preferred = ["JetBrains Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Fira Code", "Liberation Mono", "Cascadia Mono"];
-    let mut ordered = Vec::new();
-    for p in preferred {
-        if let Some(pos) = found.iter().position(|f| f.eq_ignore_ascii_case(p)) { ordered.push(found.remove(pos)); }
+    found
+}
+
+/// Curated list of installed monospace families with known open licenses.
+/// Bundled families ship with the terminal; system families are included only when installed.
+pub fn font_options() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![
+        ("JetBrains Mono".into(), "OFL 1.1".into()),
+        ("Share Tech Mono".into(), "OFL 1.1".into()),
+        ("Hack".into(), "MIT".into()),
+    ];
+    let sys = system_mono_fonts();
+    for (name, license) in [
+        ("DejaVu Sans Mono", "Bitstream Vera"),
+        ("Adwaita Mono", "OFL 1.1"),
+        ("Noto Sans Mono", "OFL 1.1"),
+        ("Liberation Mono", "OFL 1.1"),
+        ("Fira Code", "OFL 1.1"),
+        ("IBM Plex Mono", "OFL 1.1"),
+        ("Cascadia Mono", "OFL 1.1"),
+    ] {
+        if sys.iter().any(|f| f.eq_ignore_ascii_case(name)) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            out.push((name.into(), license.into()));
+        }
     }
-    found.sort_by_key(|a| a.to_ascii_lowercase());
-    ordered.extend(found);
-    if ordered.is_empty() { ordered.push("DejaVu Sans Mono".into()); }
-    ordered
+    out
+}
+
+pub fn monospace_fonts() -> Vec<String> {
+    font_options().into_iter().map(|(n, _)| n).collect()
 }
 
 pub fn preferred_mono_font() -> String {
-    let fonts = monospace_fonts();
-    for want in ["JetBrains Mono", "Noto Sans Mono", "DejaVu Sans Mono"] {
-        if let Some(f) = fonts.iter().find(|f| f.eq_ignore_ascii_case(want)) { return f.clone(); }
-    }
-    fonts.first().cloned().unwrap_or_else(|| "DejaVu Sans Mono".into())
+    "JetBrains Mono".into()
+}
+
+pub fn hacker_mono_font() -> String {
+    "Share Tech Mono".into()
 }
 
 pub fn ui_font_family(weight: u16) -> &'static str {
@@ -289,7 +345,9 @@ mod tests {
     #[test]
     fn monospace_fonts_has_entries() {
         let fonts = monospace_fonts();
-        assert!(!fonts.is_empty());
+        assert!(fonts.iter().any(|f| f == "JetBrains Mono"));
+        assert!(fonts.iter().any(|f| f == "Share Tech Mono"));
+        assert!(font_options().iter().all(|(_, license)| !license.is_empty()));
     }
     #[test]
     fn defaults_use_glass_and_vector_tab_icons() {
