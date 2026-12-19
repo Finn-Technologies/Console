@@ -63,9 +63,9 @@ FinnOS Qt terminal.
   transparency slider, cursor blink, copy-on-select.
 - **Hacker effects** (`Ctrl+Shift+H`): matrix side rain, scanlines, vignette
   and phosphor glow, active with the Hacker scheme.
-- **Settings** (`Ctrl+,` / `Ctrl+Shift+S`): standalone light window with
-  Appearance, Tabs, Status bar, API Keys, Fetch, Behaviour and Configuration
-  pages; reload custom themes; scrollback limit; paste guard and search case.
+- **Settings** (`Ctrl+,`): compact 920×560 light window with Appearance, Tabs,
+  Status bar, API Keys, Fetch, Behaviour and Configuration pages; single-line
+  rows with no description clutter, animated toggles and reload support.
 - **API Keys**: provider cards (Anthropic, OpenAI, add more through the
   searchable models.dev provider modal), masked values with eye reveal,
   saved to `~/.config/finn/agents.env` with mode `0600`.

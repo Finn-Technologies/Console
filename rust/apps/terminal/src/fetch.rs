@@ -46,7 +46,7 @@ pub fn collect(scheme: &Scheme) -> FetchInfo {
     let (su, st) = system::swap_info();
     let swap = if st > 0.0 { format!("{:.1} GB · {:.1} GB used", st, su) } else { "none".into() };
     let (net_iface, net_ipv4, net_dns, net_traffic) = system::net_summary();
-    let net_signal = if net_iface == "—" { "—".into() } else { "—".into() };
+    let net_signal = "None".to_string();
     FetchInfo {
         user: user.clone(),
         host: host.clone(),

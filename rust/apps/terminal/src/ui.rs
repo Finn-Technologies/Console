@@ -541,7 +541,7 @@ pub fn toggle_broadcast(app: &Rc<RefCell<AppState>>) {
         let on = s.broadcast; s.config.broadcast = on; s.config.save();
         (on, has)
     };
-    if has_split { notify(app, if on { "Broadcast on" } else { "Broadcast off" }, "broadcast", "Ctrl+Shift+B · typed input goes to both panes"); }
+    if has_split { notify(app, if on { "Broadcast on" } else { "Broadcast off" }, "broadcast", if on { "Input goes to both panes" } else { "Input stays in one pane" }); }
     else { sync_overlay(app); }
     refresh_tabs(app);
 }
@@ -580,7 +580,8 @@ pub(crate) fn set_scheme(app: &Rc<RefCell<AppState>>, idx: i32) {
     terminal::resize_all(app);
     app.borrow().queue_draw_all();
     redraw_settings(app);
-    notify(app, &format!("Theme · {}", app.borrow().current_scheme().name), "theme", "Applied to every open tab and split pane");
+    let scheme_name = app.borrow().current_scheme().name;
+    notify(app, "Theme changed", "theme", &scheme_name);
 }
 
 pub(crate) fn set_font_family(app: &Rc<RefCell<AppState>>, family: &str) {
@@ -1335,7 +1336,10 @@ fn setup_rail(app: &Rc<RefCell<AppState>>) {
                             0 => toggle_split(&a),
                             1 => refresh_fetch(&a),
                             2 => { let active = a.borrow().active_pane(); if let Some(p) = active { terminal::clear_screen(&a, &p); } }
-                            3 => { show_overflow_menu(&a, 520.0f64.min(f64::from(a.borrow().window.allocated_width()).max(1120.0) - 16.0), (height - 330.0).max(52.0)); }
+                            3 => {
+                                let width = { let s = a.borrow(); f64::from(s.window.allocated_width()).max(1120.0) };
+                                show_overflow_menu(&a, 520.0f64.min(width - 16.0), (height - 330.0).max(52.0));
+                            }
                             _ => open_settings(&a),
                         }
                         return glib::Propagation::Stop;
@@ -1434,7 +1438,7 @@ fn draw_status(cr: &cairo::Context, app: &AppState, width: f64, height: f64) {
         draw_pair(cr, &mut x, "DISK", &v, color);
     }
     if app.config.status_gpu {
-        let v = sd.gpu.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "—".into());
+        let v = sd.gpu.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "n/a".into());
         draw_pair(cr, &mut x, "GPU", &v, ch.status_value);
     }
     // Right cluster
@@ -1564,7 +1568,7 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
     text_ui_vcenter(cr, px + 20.0, py + 25.0, "Appearance", 17.0, 600, ink, 1.0, "left");
     draw_icon(cr, "x", px + 324.0, py + 17.0, 16.0, dim, 0.95);
     // COLOR SCHEME
-    text_ui_vcenter(cr, px + 20.0, py + 57.0, "COLOR SCHEME", 10.0, 600, section, 0.95, "left");
+    text_ui_vcenter(cr, px + 20.0, py + 57.0, "Colour scheme", 11.5, 600, section, 0.95, "left");
     let schemes: Vec<_> = app.schemes.iter().take(8).collect();
     for (i, s) in schemes.iter().enumerate() {
         let col = i % 2;
@@ -1586,7 +1590,7 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
         text_ui_vcenter(cr, x + 54.0, y + 15.0, &s.name, 11.5, if selected { 600 } else { 400 }, tc, if selected { 1.0 } else { 0.92 }, "left");
     }
     if !hacker {
-        text_ui_vcenter(cr, px + 20.0, py + 228.0, "FONT", 10.0, 600, section, 0.95, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 228.0, "Font", 11.5, 600, section, 0.95, "left");
         fill_round(cr, px + 16.0, py + 244.0, 328.0, 38.0, 10.0, if light { Rgb::hex(0x0F141A) } else { Rgb::hex(0xFFFFFF) }, if light { 0.045 } else { 0.065 });
         stroke_round(cr, px + 16.5, py + 244.5, 327.0, 37.0, 10.0, border, if light { 0.10 } else { 0.13 }, 1.0);
         text_ui_vcenter(cr, px + 28.0, py + 263.0, &app.font_family, 12.5, 500, ink, 1.0, "left");
@@ -1599,7 +1603,7 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
         draw_icon(cr, "minus", sx + 8.0, sy + 8.5, 13.0, ink, 0.85);
         text_mono_vcenter(cr, &app.font_family, sx + 50.0, sy + 15.0, &format!("{} px", app.config.font_size), 11.5, 500, ink, 0.95, "center");
         draw_icon(cr, "plus", sx + 79.0, sy + 8.5, 13.0, ink, 0.85);
-        text_ui_vcenter(cr, px + 20.0, py + 340.0, "WINDOW", 10.0, 600, section, 0.95, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 340.0, "Window", 11.5, 600, section, 0.95, "left");
         text_ui_vcenter(cr, px + 20.0, py + 372.0, "Blur background", 12.5, 400, ink, 0.92, "left");
         draw_toggle(cr, px + 302.0, py + 361.0, overlay_toggle_progress(app, "ov_blur", app.config.blur_background), false, light);
         text_ui_vcenter(cr, px + 20.0, py + 406.0, "Transparency", 12.5, 400, ink, 0.92, "left");
@@ -1611,9 +1615,9 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
         text_ui_vcenter(cr, px + 20.0, py + 518.0, "Copy on select", 12.5, 400, ink, 0.92, "left");
         draw_toggle(cr, px + 302.0, py + 507.0, overlay_toggle_progress(app, "ov_copy", app.config.copy_on_select), false, light);
         cfg_rgb(cr, px + 20.0, py + 548.0, 320.0, 1.0, border, if light { 0.10 } else { 0.10 });
-        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply live to every open tab and split pane.", 10.8, 400, dim, 0.9, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply immediately.", 10.8, 400, dim, 0.9, "left");
     } else {
-        text_ui_vcenter(cr, px + 20.0, py + 226.0, "EFFECTS", 10.0, 600, section, 0.95, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 226.0, "Effects", 11.5, 600, section, 0.95, "left");
         let effects: [(&str, bool, &'static str); 6] = [
             ("Rain", app.config.hacker_rain, "ov_h_rain"),
             ("Scanlines", app.config.hacker_scanlines, "ov_h_scan"),
@@ -1627,7 +1631,7 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
             text_ui_vcenter(cr, px + 20.0, cy, label, 12.5, 400, if *on { ink } else { dim }, if *on { 1.0 } else { 0.78 }, "left");
             draw_toggle(cr, px + 302.0, cy - 11.0, overlay_toggle_progress(app, id, *on), true, false);
         }
-        text_ui_vcenter(cr, px + 20.0, py + 446.0, "FETCH RAIN", 10.0, 600, section, 0.95, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 446.0, "Fetch rain", 11.5, 600, section, 0.95, "left");
         fill_round(cr, px + 20.0, py + 462.0, 320.0, 32.0, 10.0, Rgb::hex(0x0C2416), 1.0);
         stroke_round(cr, px + 20.5, py + 462.5, 319.0, 31.0, 10.0, Rgb::hex(0x1E5E3A), 1.0, 1.0);
         for (i, label) in ["Off", "Subtle", "Strong"].iter().enumerate() {
@@ -1639,9 +1643,9 @@ fn draw_appearance(cr: &cairo::Context, app: &AppState, width: f64, height: f64)
             }
             text_ui_vcenter(cr, sx + 51.0, py + 478.0, label, 12.0, 500, if sel { Rgb::hex(0xD9FFE6) } else { Rgb::hex(0x7FA98D) }, 1.0, "center");
         }
-        text_ui_vcenter(cr, px + 20.0, py + 512.0, "Only in the Hacker scheme. The fetch banner follows live.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 512.0, "Hacker scheme only.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
         cfg_rgb(cr, px + 20.0, py + 548.0, 320.0, 1.0, Rgb::hex(0x39FF88), 0.15);
-        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply live to every open tab and split pane.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
+        text_ui_vcenter(cr, px + 20.0, py + 568.0, "Changes apply immediately.", 10.8, 400, Rgb::hex(0x6FD99A), 0.9, "left");
     }
     let _ = accent;
 }
@@ -1788,8 +1792,7 @@ fn draw_alert(cr: &cairo::Context, app: &AppState, width: f64, height: f64, titl
     fill_round(cr, x + 24.0, y + 24.0, 40.0, 40.0, 12.0, icon_bg, if light { 0.18 } else { 0.16 });
     stroke_round(cr, x + 24.5, y + 24.5, 39.0, 39.0, 12.0, icon_bg, 0.35, 1.0);
     draw_icon(cr, icon, x + 36.0, y + 36.0, 16.0, icon_color, 0.96);
-    text_ui_vcenter(cr, x + 78.0, y + 37.0, title, 16.5, 600, ink, 1.0, "left");
-    text_ui_vcenter(cr, x + 78.0, y + 58.0, if danger { "This action needs your confirmation" } else { "Confirm to continue" }, 11.0, 400, dim, 0.9, "left");
+    text_ui_vcenter(cr, x + 78.0, y + 44.0, title, 16.5, 600, ink, 1.0, "left");
     draw_icon(cr, "x", x + pw - 38.0, y + 18.0, 15.0, dim, 0.85);
     let lines = wrap_lines(cr, body, 12.5, 400, pw - 48.0);
     for (i, line) in lines.iter().enumerate() {
@@ -1921,7 +1924,7 @@ fn draw_icon_picker(cr: &cairo::Context, app: &AppState, width: f64, height: f64
         }
         draw_icon(cr, id, tx + 18.0, ty + 18.0, 26.0, Rgb::hex(0x161B22), 0.95);
     }
-    text_ui_vcenter(cr, x + 26.0, gy + 148.0 + 16.0, "Shown left of the tab title · right-click a tab to change it.", 11.5, 400, Rgb::hex(0xB8C2D0), 0.92, "left");
+    text_ui_vcenter(cr, x + 26.0, gy + 148.0 + 16.0, "Shown left of the tab title.", 11.5, 400, Rgb::hex(0xB8C2D0), 0.92, "left");
     let by = y + ph - 58.0;
     let none_sel = current == "none";
     fill_round(cr, x + 26.0, by, 96.0, 36.0, 11.0, if none_sel { Rgb::hex(0xEAF3FF) } else { Rgb::hex(0xF2F4F8) }, 1.0);
@@ -2038,10 +2041,10 @@ pub(crate) fn cycle_tab_icon(app: &Rc<RefCell<AppState>>, id: Option<u64>) {
 fn show_main_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
     let a = app.clone();
     let mut items = vec![
-        MenuEntry::action("New Tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a)),
+        MenuEntry::action("New tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a)),
     ];
-    { let a = app.clone(); items.push(MenuEntry::action("Open Split Screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Broadcast Input", "Ctrl+Shift+B", "activity", app.borrow().is_split(), move || toggle_broadcast(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Open split screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Broadcast input", "Ctrl+Shift+B", "activity", app.borrow().is_split(), move || toggle_broadcast(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Search", "Ctrl+Shift+F", "search", true, move || open_search(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
@@ -2049,8 +2052,8 @@ fn show_main_menu(app: &Rc<RefCell<AppState>>, x: f64, y: f64) {
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
+    { let a = app.clone(); items.push(MenuEntry::action("Fetch extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Clear terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
     show_menu(app, x, y, 280.0, items, "menu");
 }
 
@@ -2058,21 +2061,21 @@ fn show_overflow_menu(app: &Rc<RefCell<AppState>>, right_x: f64, y: f64) {
     let a = app.clone();
     let has_sel = !app.borrow().active_pane().map(|p| p.borrow().selection.is_empty()).unwrap_or(true);
     let mut items = vec![
-        MenuEntry::action("Copy All Output", "", "copy", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::copy_all(&p); notify(&a, "Copied all output", "clipboard", "Scrollback and screen copied"); } }),
+        MenuEntry::action("Copy all output", "", "copy", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::copy_all(&p); notify(&a, "Copied all output", "clipboard", "All output copied"); } }),
     ];
     { let p = app.clone(); items.push(MenuEntry::action("Select All", "", "file-text", true, move || { if let Some(pane) = p.borrow().active_pane() { terminal::select_all(&pane); } })); }
     { let a = app.clone(); items.push(MenuEntry::action("Paste", "Ctrl+Shift+V", "copy", true, move || { let id = a.borrow().active_id; terminal::paste_clipboard(&a, id, false); })); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Search", "Ctrl+Shift+F", "search", true, move || open_search(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Fetch extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
     items.push(MenuEntry::sep());
-    { let a = app.clone(); items.push(MenuEntry::action("New Tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Open Split Screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
+    { let a = app.clone(); items.push(MenuEntry::action("New tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Open split screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Clear terminal", "Ctrl+Shift+K", "trash", true, move || { let p = a.borrow().active_pane(); if let Some(p) = p { terminal::clear_screen(&a, &p); } })); }
     let _ = has_sel;
     show_menu(app, right_x - 292.0, y, 292.0, items, "overflow");
 }
@@ -2097,7 +2100,7 @@ fn show_tab_menu(app: &Rc<RefCell<AppState>>, id: u64, x: f64, y: f64) {
     items.push(MenuEntry::sep());
     {
         let a = app.clone();
-        items.push(MenuEntry::action("Open Split Screen", "Ctrl+Shift+D", "columns-2", true, move || { select_tab(&a, id); toggle_split(&a); }));
+        items.push(MenuEntry::action("Open split screen", "Ctrl+Shift+D", "columns-2", true, move || { select_tab(&a, id); toggle_split(&a); }));
     }
     items.push(MenuEntry::sep());
     {
@@ -2106,7 +2109,7 @@ fn show_tab_menu(app: &Rc<RefCell<AppState>>, id: u64, x: f64, y: f64) {
     }
     {
         let a = app.clone();
-        items.push(MenuEntry::action("Close Other Tabs", "", "x", count > 1, move || close_other_tabs(&a, id)));
+        items.push(MenuEntry::action("Close other tabs", "", "x", count > 1, move || close_other_tabs(&a, id)));
     }
     show_menu(app, x, y, 258.0, items, "tab");
 }
@@ -2136,14 +2139,14 @@ pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &im
     }
     {
         let a = app.clone(); let p = pane.clone();
-        items.push(MenuEntry::action("Copy All Output", "", "copy", true, move || {
-            terminal::copy_all(&p); notify(&a, "Copied all output", "clipboard", "Scrollback and screen copied");
+        items.push(MenuEntry::action("Copy all output", "", "copy", true, move || {
+            terminal::copy_all(&p); notify(&a, "Copied all output", "clipboard", "All output copied");
         }));
     }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Search", "Ctrl+Shift+F", "search", true, move || open_search(&a))); }
     { let a = app.clone(); items.push(MenuEntry::action("Refresh fetch", "Ctrl+Shift+R", "refresh-cw", true, move || refresh_fetch(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Fetch Extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Fetch extended", "F5", "file-text", true, move || open_fetch_extended(&a))); }
     items.push(MenuEntry::sep());
     { let a = app.clone(); items.push(MenuEntry::action("Appearance", "Ctrl+Shift+A", "palette", true, move || { a.borrow_mut().overlay = OverlayState::Appearance; sync_overlay(&a); })); }
     { let a = app.clone(); items.push(MenuEntry::action("Settings", "Ctrl+,", "sliders-horizontal", true, move || open_settings(&a))); }
@@ -2153,10 +2156,10 @@ pub fn show_terminal_menu(app: &Rc<RefCell<AppState>>, pane_id: u64, anchor: &im
         items.push(MenuEntry::action("Open URL", "", "arrow-right", !url.is_empty(), move || terminal::open_url(&url_c)));
     }
     items.push(MenuEntry::sep());
-    { let a = app.clone(); items.push(MenuEntry::action("New Tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a))); }
-    { let a = app.clone(); items.push(MenuEntry::action("Open Split Screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("New tab", "Ctrl+Shift+T", "plus", true, move || add_tab(&a))); }
+    { let a = app.clone(); items.push(MenuEntry::action("Open split screen", "Ctrl+Shift+D", "columns-2", true, move || toggle_split(&a))); }
     items.push(MenuEntry::sep());
-    { let a = app.clone(); let p = pane.clone(); items.push(MenuEntry::action("Clear Terminal", "Ctrl+Shift+K", "trash", true, move || terminal::clear_screen(&a, &p))); }
+    { let a = app.clone(); let p = pane.clone(); items.push(MenuEntry::action("Clear terminal", "Ctrl+Shift+K", "trash", true, move || terminal::clear_screen(&a, &p))); }
     show_menu(app, wx as f64, wy as f64, 292.0, items, "context");
 }
 

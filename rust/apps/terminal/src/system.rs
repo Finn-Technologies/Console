@@ -121,7 +121,7 @@ pub fn net_summary() -> (String, String, String, String) {
         fs::read_to_string(format!("/sys/class/net/{iface}/operstate")).map(|s| s.trim().to_owned()).unwrap_or_else(|_| "up".into())
     };
     let ipv4 = std::process::Command::new("hostname").arg("-I").output().ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("—").to_owned())
+        .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_owned())
         .filter(|s| !s.is_empty())
         .or_else(|| {
             let out = std::process::Command::new("ip").args(["-4", "-o", "addr", "show", "scope", "global"]).output().ok()?;
@@ -134,16 +134,16 @@ pub fn net_summary() -> (String, String, String, String) {
                 None
             })
         })
-        .unwrap_or_else(|| "—".into());
+        .unwrap_or_else(|| "Not available".into());
     let dns = fs::read_to_string("/etc/resolv.conf").ok().and_then(|t| {
         t.lines().find_map(|l| l.split_whitespace().collect::<Vec<_>>().windows(2).find(|w| w[0] == "nameserver").map(|w| w[1].to_owned()))
-    }).unwrap_or_else(|| "—".into());
+    }).unwrap_or_else(|| "Not available".into());
     let traffic = if iface.is_empty() { "↓ 0 B · ↑ 0 B".into() } else {
         let rx: u64 = fs::read_to_string(format!("/sys/class/net/{iface}/statistics/rx_bytes")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
         let tx: u64 = fs::read_to_string(format!("/sys/class/net/{iface}/statistics/tx_bytes")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
         format!("↓ {:.1} MB · ↑ {:.1} MB", rx as f64 / 1e6, tx as f64 / 1e6)
     };
-    (if iface.is_empty() { "—".into() } else { format!("{iface} · {state}") }, ipv4, dns, traffic)
+    (if iface.is_empty() { "Not available".into() } else { format!("{iface} · {state}") }, ipv4, dns, traffic)
 }
 
 pub fn load_avg() -> (f64, f64, f64) {
@@ -208,7 +208,7 @@ pub fn gpu_name() -> String {
             }
         }
     }
-    "—".into()
+    "None".into()
 }
 
 pub fn local_time() -> String {

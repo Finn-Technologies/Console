@@ -120,3 +120,19 @@ v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
   badges/palette/footer; compact split layout; real storage/network/swap/A/Y.
 - Both dev VMs (`finnos-vm`, `finnos-vm2`) updated from latest FinnOS
   `origin/main` (7741a511) and final standalone terminal installed.
+
+
+## 7. Compact settings, menu crash fix, copy pass
+
+- Fixed vertical-rail More actions crash: inline `AppState.borrow()` temporary
+  was still alive when `show_overflow_menu` mutated the overlay. Width is now
+  read in its own scope; horizontal and vertical overflow menus verified live.
+- Settings rebuilt at 920×560 with a 208px sidebar, 664px content column and
+  44-56px rows. Removed all row descriptions, page subtitles, session info
+  banner, footnotes and the non-functional Update button.
+- Rewrote settings copy in plain language (sentence case, no marketing words,
+  no em-dash prose) and kept only controls that work.
+- Anti-slop pass across terminal strings: plain menu labels, shorter toast
+  details, removed alert filler line, sentence-case section labels, and
+  "n/a"/"Not available"/"None" instead of em-dash placeholders.
+- Provider modal compacted to 500×350 and centered in the new window.

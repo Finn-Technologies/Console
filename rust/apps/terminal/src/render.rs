@@ -1049,8 +1049,8 @@ pub fn draw_fetch_extended(cr: &cairo::Context, x: f64, y: f64, width: f64, sche
     row(x, y + 220.0, "GPU", &info.gpu);
     row(x, y + 237.0, "Session", &format!("{} · finn-comp", info.session));
     row(x, y + 254.0, "Audio", "PipeWire");
-    row(x, y + 271.0, "Bluetooth", "—");
-    row(x, y + 288.0, "Brightness", "—");
+    row(x, y + 271.0, "Bluetooth", "Not set");
+    row(x, y + 288.0, "Brightness", "Not set");
     section(x, y + 317.0, "Storage", 421.0);
     let (_du, dt, dp) = crate::system::disk_info();
     let (filled, empty) = crate::fetch::bar(dp, 16);
@@ -1066,7 +1066,7 @@ pub fn draw_fetch_extended(cr: &cairo::Context, x: f64, y: f64, width: f64, sche
         text_mono(cr, mono, x + 92.0, y + 356.0, &format!("{hfilled}{hempty}"), 11.5, 400, chrome.status_accent, 1.0, "left");
         text_mono(cr, mono, x + 212.0, y + 356.0, &format!("{:.0} % of {:.0} GB · {:.1} GB used", home_pct, ht, hu), 11.5, 400, text, 1.0, "left");
     } else {
-        text_mono(cr, mono, x + 212.0, y + 356.0, "— · not available", 11.5, 400, text, 1.0, "left");
+        text_mono(cr, mono, x + 212.0, y + 356.0, "Not available", 11.5, 400, text, 1.0, "left");
     }
     text_mono(cr, mono, x, y + 373.0, "swap", 11.5, 400, key, 1.0, "left");
     text_mono(cr, mono, x + 92.0, y + 373.0, "░░░░░░░░░░░░░░░░", 11.5, 400, rule, 1.0, "left");

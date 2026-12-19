@@ -61,3 +61,10 @@ Rust terminal on top of the existing v6 base.
 - [x] Hacker persistence + repeat guard.
 - [x] On-demand animation timer; keep idle CPU low.
 - [x] Extend tests and re-verify in VMs.
+
+
+## 10. Follow-up after review
+- [x] Fix More actions crash in vertical rail (RefCell borrow across menu open).
+- [x] Compact Settings to 920×560, remove option descriptions/subtitles and
+      non-functional controls.
+- [x] Anti-slop copy pass over settings, menus, toasts, alerts and fetch.
