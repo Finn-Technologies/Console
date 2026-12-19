@@ -1,0 +1,70 @@
+# Terminal Rewrite — migration plan & result
+
+Basis: `Finn-Technologies/Finn-Terminal` (`92cdb19`, pinned to FinnOS-SDK
+`2a9e4ff`) plus the smart-terminal work from the FinnOS Qt terminal
+(`apps/terminal`, `src/common/terminal_vt.hpp`, `tools/finn-fetch.cpp`) and the
+v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).
+
+## 1. What differed
+
+| Area | Qt terminal (old) | GitHub rewrite (`92cdb19`) | This migration |
+| --- | --- | --- | --- |
+| Stack | Qt 6 / QML / QPainter | Rust / GTK / Cairo | Rust / GTK / Cairo |
+| Window chrome | QML glass, old frost | `GlassWindow` + `WindowControlsPill` | v6 glass shell `1120x720`, `r=18`, controls right |
+| Schemes | 7 themes + `terminal-themes/*.conf` | hard-coded dark/light 16-colour | 7 v6/curated schemes + custom themes |
+| Fetch | external `finn-fetch` Ultra + images | none | built-in flat v6 banner + Fetch Extended |
+| Scrollback | full VT, search, smooth scroll, limit | basic 2000-line scrollback | full port + 500–50 000 limit, smooth scroll, search |
+| Tabs | rename, reorder, menus, middle-click, split | basic tabs | full port + vertical rail |
+| Input | smart Ctrl+C/V, paste guard, modified keys | partial keys | full xterm encoding + paste guard + broadcast |
+| Look | Qt panels/menus | plain GTK widgets | v6 overlays, panels, menus, toasts, alerts |
+
+## 2. Plan (all executed)
+
+1. **VT engine** — ported complete parser (deferred wrap, stateful UTF-8,
+   scroll regions, alt screen, bracketed paste, OSC 10/11/52, scrollback limit,
+   public row/virtual-row access for search/selection).
+2. **Theme layer** — v6 muted palettes (FinnOS, Dracula, Solarized Light,
+   Hacker) + Nord/Gruvbox/Tokyo Night, custom `.conf` themes, config
+   persistence in `~/.config/finn/finn-terminal.conf`, runtime theme publish.
+3. **Renderer** — run-based Cairo text, custom block/braille/quadrant geometry,
+   selection, search highlights, blinking/hollow cursor, scrollbar, solid vs
+   blurred canvas, matrix side rain, scanlines/vignette/glow.
+4. **Terminal panes** — PTY spawn/resize/reap, full key encoding, smart
+   Ctrl+C/V, multi-line paste guard with bracketed paste, drag/double-click
+   selection, copy-on-select, primary selection, middle-click paste, URL
+   detection + open, smooth scroll, scrollback search, split + broadcast.
+5. **v6 UI shell** — header/tab bar, vertical rail, toolbar, right-side window
+   controls, status bar telemetry, context/tab/overflow/main menus,
+   notifications, close-last-tab / close-window alerts.
+6. **Appearance, settings, hacker panel** — live swatches, fonts, size,
+   Black/Blurred background + transparency, blink, copy-on-select, hacker
+   effects, settings pages (Appearance, Tabs, Status bar, Fetch, Behaviour,
+   Configuration), custom-theme reload.
+7. **Fetch** — flat fastfetch-style banner drawn on the canvas (width-safe
+   CPU shortening for split panes), F5 Fetch Extended two-column report,
+   fetch settings, external auto-fetch silenced (`banner=0` in `fetch.conf`).
+8. **Verification** — unit tests, release build, live checks in the dev VM
+   (`finnos-vm`) across default, split, search, settings, appearance, Hacker
+   theme + vertical rail + blurred background.
+
+## 3. Verification
+
+- `cargo test -p finn-terminal` → **17 passed**.
+- `cargo build --release -p finn-terminal` → ok (`2.8M` binary).
+- VM checks (Wayland, 1920×1080, FINN runtime): default banner/prompt/status,
+  scrollback search for `bash` (`1/1` match highlighted), split screen with
+  two PTYs and broadcast hint, Settings modal, Appearance panel (swatches,
+  fonts, size, Black/Blurred, transparency, toggles), Hacker theme with
+  vertical rail, side rain, scanlines/vignette/glow and blurred canvas.
+
+## 4. Deliberate gaps / notes
+
+- **Kitty graphics** from the Qt view are not rendered; the v6 design replaces
+  the image-logo fetch with flat ANSI output, so the only consumer in the old
+  app is gone.
+- **Fetch rain** (0/1/2) is persisted to `fetch.conf` for the external
+  `finn-fetch`; the built-in flat banner is static by design.
+- **Design-only frames** (API keys / add provider modal) were not part of the
+  existing terminal feature set and are not implemented.
+- The OS-level **Global Menu** belongs to the compositor/shell; terminal-level
+  menus live in `☰`, `⋯`, tab context and terminal context popovers.
