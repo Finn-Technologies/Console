@@ -5,7 +5,7 @@ Standalone FinnOS translucent-glass terminal emulator built on `finn-ui`
 `libc::openpty`, and a built-in VT100/ANSI screen & colour renderer (zero
 `libvte` dependency).
 
-This tree is based on the Finn-Terminal rewrite (pinned to FinnOS-SDK
+This tree is based on the Console rewrite (pinned to FinnOS-SDK
 `2a9e4ff`) and has been migrated to the **v6 "Clarity layers"** design
 language while carrying over the full smart-terminal feature set from the
 FinnOS Qt terminal.

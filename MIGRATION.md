@@ -1,6 +1,6 @@
 # Terminal Rewrite — migration plan & result
 
-Basis: `Finn-Technologies/Finn-Terminal` (`92cdb19`, pinned to FinnOS-SDK
+Basis: `Finn-Technologies/Console` (`92cdb19`, pinned to FinnOS-SDK
 `2a9e4ff`) plus the smart-terminal work from the FinnOS Qt terminal
 (`apps/terminal`, `src/common/terminal_vt.hpp`, `tools/finn-fetch.cpp`) and the
 v6 "Clarity layers" design (`new-terminal/BUILD-NOTES-v6.md`).

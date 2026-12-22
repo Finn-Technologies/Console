@@ -5,7 +5,7 @@ Rust terminal on top of the existing v6 base.
 
 ## 0. VMs / release base
 - [x] Deploy latest FinnOS `origin/main` source build to `finnos-vm` and `finnos-vm2`.
-- [x] Build and install latest `Finn-Terminal` into both VMs (`/usr/local/bin/finn-terminal`).
+- [x] Build and install latest `Console` into both VMs (`/usr/local/bin/finn-terminal`).
 - [x] Restore/default config to the new glass appearance after updating.
 
 ## 1. Split screen
