@@ -1,9 +1,11 @@
-# Terminal (`finn-terminal`)
+# Console
 
-Standalone FinnOS translucent-glass terminal emulator built on `finn-ui`
-(`GlassWindow`, `WindowControlsPill`, `GlassSwitch`), pure-Rust
-`libc::openpty`, and a built-in VT100/ANSI screen & colour renderer (zero
-`libvte` dependency).
+Console is the standalone FinnOS translucent-glass terminal emulator; its
+binary and package remain `finn-terminal`. It is built on `finn-ui`
+(`GlassWindow`, `WindowControlsPill`, `GlassSwitch`), a pure-Rust
+`libc::openpty` PTY layer, and **libghostty-vt** — the terminal emulation core
+extracted from Ghostty — behind a single safe Rust module boundary
+(`rust/apps/terminal/src/vt.rs`).
 
 This tree is based on the Console rewrite (pinned to FinnOS-SDK
 `2a9e4ff`) and has been migrated to the **v6 "Clarity layers"** design
@@ -36,16 +38,24 @@ FinnOS Qt terminal.
 
 ## Features
 
-### Terminal core
+### Terminal core (libghostty-vt)
 - Real PTY shell via `libc::openpty` + `fork`/`execvp`, `TIOCSWINSZ` resize,
   `TERM=xterm-256color`, `COLORTERM=truecolor`, `FINN_TERM_THEME`, working
   directory support and clean child reaping.
-- Pure-Rust VT parser: 16/256/24-bit SGR, bold/dim/italic/underline/inverse/
-  strike, deferred wrap, stateful UTF-8, cursor movement, erase/insert/delete,
-  scroll regions, save/restore, alternate screen (`?1049`/`?47`/`?1047`),
-  bracketed paste (`?2004`), application cursor keys (`?1`), cursor
-  visibility (`?25`), OSC 0/2 title, OSC 10/11 colour queries and OSC 52
-  clipboard writes.
+- VT emulation, scrollback, reflow, selection and search come from
+  **libghostty-vt** 1.0.1 through the pinned `ghostty-vt` 0.9.0 Rust bindings:
+  16/256/24-bit SGR, bold/dim/italic/underline/inverse/strike, deferred wrap,
+  stateful UTF-8, cursor movement, erase/insert/delete, scroll regions,
+  save/restore, alternate screen (`?1049`/`?47`/`?1047`), bracketed paste
+  (`?2004`), application cursor keys (`?1`), cursor visibility (`?25`).
+- Text reflow on resize, correct emoji and combining-character grapheme
+  widths, and wrap-aware selection/search formatting.
+- Kitty keyboard protocol, Kitty graphics protocol and Sixel inline images;
+  OSC 8 hyperlinks; OSC 9/777 desktop notifications; OSC 9;4 progress in tabs;
+  OSC 133 shell integration with prompt navigation; synchronized output
+  (mode 2026) to stop flicker; full mouse tracking (X10, normal, button, any +
+  SGR) and focus reporting; OSC 10/11 colour queries and OSC 52 clipboard
+  writes.
 - Scrollback with configurable limit (500–50 000 lines), smooth wheel/trackpad
   scrolling and scrollbar indicator.
 - Custom block, half-block, shade, quadrant and braille geometry (no font
@@ -171,9 +181,33 @@ to `$XDG_RUNTIME_DIR/finn/terminal-theme` for live-following tools.
 ## Migration from the Qt terminal
 
 Ported from `apps/terminal` and `src/common/terminal_vt.hpp` into the Rust
-rewrite: full VT/scrollback model, search, URL detection, smooth scrolling,
+rewrite and then moved onto libghostty-vt for the terminal core: scrollback,
+reflow, selection/search, URL/hyperlink detection, smooth scrolling,
 themes + custom theme loader, fonts/zoom, cursor blink, copy-on-select,
 paste guard, OSC 10/11/52, tab rename/reorder/menus, split + broadcast,
 context/overflow menus, close confirmation, bookmarks of settings and the
 fetch banner. The old QML panels were rebuilt as GTK overlays using the
 `finn-ui` glass components and the v6 design tokens.
+
+## Licenses & Credits
+
+Console itself is MIT-licensed (see [LICENSE](LICENSE)). The terminal core uses
+third-party software whose licenses and notices are preserved in
+[CREDITS](CREDITS), [NOTICE](NOTICE) and `rust/apps/terminal/licenses/`:
+
+- **libghostty-vt / Ghostty** — MIT, Copyright (c) 2024 Mitchell Hashimoto and
+  Ghostty contributors (`https://ghostty.org`, `https://github.com/ghostty-org/ghostty`).
+  Full text: `rust/apps/terminal/licenses/LICENSE-ghostty-MIT.txt`.
+- **ghostty-vt / ghostty-vt-sys 0.9.0+ghostty-vt.1.0.1** — Apache-2.0 Rust
+  bindings for libghostty-vt 1.0.1, based on `libghostty-rs` by Uzaaft and
+  pluiedev (`https://github.com/uzaaft/libghostty-rs`,
+  `https://crates.io/crates/ghostty-vt`).
+  Full text: `rust/apps/terminal/licenses/LICENSE-ghostty-vt-Apache-2.0.txt`.
+- **finn-ui** / FinnOS-SDK — FinnOS contributors (see `LICENSE`).
+- **GTK 3** — LGPL-2.1-or-later; **Cairo** — LGPL-2.1-or-later / MPL-1.1.
+- **Bundled fonts** — JetBrains Mono (OFL-1.1), Share Tech Mono (OFL-1.1),
+  Hack (MIT); license files live in `rust/apps/terminal/assets/fonts/`.
+
+The Sixel decoder in `src/sixel.rs` is original code written for Console; the
+Kitty graphics/keyboard and Sixel protocol handling in the terminal core is
+provided by libghostty-vt under the licenses listed above.
