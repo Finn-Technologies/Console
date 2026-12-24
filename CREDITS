@@ -34,3 +34,9 @@ notices, see [NOTICE](NOTICE).
 
 ## Development & VM Tooling
 - **Lima** & **QEMU** — Apple Silicon `aarch64` development VM environment
+
+## Console Terminal Core
+- **Ghostty / libghostty-vt** — Mitchell Hashimoto and Ghostty contributors (`MIT`, https://ghostty.org, https://github.com/ghostty-org/ghostty) — terminal emulation core used by Console (`finn-terminal`) via the pinned `ghostty-vt` 0.9.0 bindings; license text in `rust/apps/terminal/licenses/LICENSE-ghostty-MIT.txt`
+- **ghostty-vt / ghostty-vt-sys** — Uzaaft, pluiedev and contributors (`Apache-2.0`, https://github.com/uzaaft/libghostty-rs, https://crates.io/crates/ghostty-vt) — safe Rust bindings and vendored build glue for libghostty-vt 1.0.1; license text in `rust/apps/terminal/licenses/LICENSE-ghostty-vt-Apache-2.0.txt`
+- **Kitty graphics / keyboard protocols and Sixel** — protocol specifications by Kovid Goyal (Kitty) and the Sixel/DEC ecosystem; implemented through libghostty-vt and Console's own Sixel decoder
+- **Console fonts** — JetBrains Mono (`OFL-1.1`), Share Tech Mono (`OFL-1.1`), Hack (`MIT`); license files in `rust/apps/terminal/assets/fonts/`

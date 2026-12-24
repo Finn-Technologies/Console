@@ -292,3 +292,50 @@ LGPL-licensed binaries (including the Linux kernel, GRUB, Syslinux, Plymouth,
 pacman, systemd, Qt6, and GNU toolchain components), complete corresponding
 source code and build recipes must accompany the release or be provided upon
 written request in accordance with the applicable GPL/LGPL terms.
+
+---
+
+## 6. Console terminal (`finn-terminal`) third-party notices
+
+Console itself is licensed under the MIT License (see [LICENSE](LICENSE)).
+
+### libghostty-vt / Ghostty (`ghostty-vt` 0.9.0 / libghostty-vt 1.0.1)
+- Upstream: Ghostty (`https://ghostty.org`, `https://github.com/ghostty-org/ghostty`)
+- Authors: Mitchell Hashimoto and Ghostty contributors
+- License: MIT License
+- Full text preserved in: `rust/apps/terminal/licenses/LICENSE-ghostty-MIT.txt`
+
+```text
+MIT License
+
+Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### ghostty-vt / ghostty-vt-sys bindings
+- Upstream: `https://github.com/uzaaft/libghostty-rs`, `https://crates.io/crates/ghostty-vt`
+- Authors: Uzaaft, pluiedev and the gpui-cn contributors
+- License: Apache License, Version 2.0
+- Full text preserved in: `rust/apps/terminal/licenses/LICENSE-ghostty-vt-Apache-2.0.txt`
+
+### Terminal bundling fonts
+- JetBrains Mono — `OFL-1.1` (`rust/apps/terminal/assets/fonts/OFL-JetBrainsMono.txt`)
+- Share Tech Mono — `OFL-1.1` (`rust/apps/terminal/assets/fonts/OFL-ShareTechMono.txt`)
+- Hack — `MIT` (`rust/apps/terminal/assets/fonts/LICENSE-Hack.txt`)
